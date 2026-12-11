@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Chitti</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#cfefff;-webkit-tap-highlight-color:transparent;user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#cap{position:fixed;left:0;right:0;bottom:max(14px,env(safe-area-inset-bottom));text-align:center;font-size:17px;padding:0 24px;pointer-events:none;text-shadow:0 0 8px #000;transition:opacity .4s}
+#st{position:fixed;top:max(10px,env(safe-area-inset-top));left:14px;font-size:12px;opacity:.55;pointer-events:none}
+#panel{position:fixed;left:0;right:0;bottom:0;max-height:88%;overflow:auto;background:#0b1620f2;border-top:1px solid #1d3a4d;padding:18px 18px calc(18px + env(safe-area-inset-bottom));display:none}
+#panel.on{display:block}
+#panel h2{margin:0 0 4px;font-size:20px}
+label{display:block;font-size:13px;margin:12px 0 4px;opacity:.8}
+input,select{width:100%;box-sizing:border-box;font-size:16px;padding:10px;border-radius:8px;border:1px solid #2a4a5e;background:#06101a;color:#e8f7ff}
+.chk{display:flex;align-items:center;gap:8px}.chk input{width:auto}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+button{font-size:15px;padding:10px 14px;border-radius:10px;border:0;background:#1b3b50;color:#e8f7ff;min-height:44px}
+button.main{background:#22c7f0;color:#001018;font-weight:700}
+.small{font-size:12px;opacity:.7;margin-top:10px;line-height:1.5}
+#vid{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<video id="vid" playsinline muted></video>
+<div id="st">Chitti offline</div>
+<div id="cap"></div>
+
+<div id="panel" class="on">
+  <h2>Chitti setup</h2>
+  <div class="small">Tap anywhere on the eyes later to open this panel again.</div>
+  <label for="key">Gemini API key (free from aistudio.google.com)</label>
+  <input id="key" type="password" autocomplete="off" placeholder="AIza...">
+  <label for="model">Gemini model</label>
+  <input id="model" list="models" value="gemini-3.6-flash">
+  <datalist id="models">
+    <option value="gemini-3.6-flash"><option value="gemini-3.5-flash-lite"><option value="gemini-3.1-flash-lite">
+  </datalist>
+  <label for="lang">Speech language</label>
+  <select id="lang">
+    <option value="en-IN">English (India)</option><option value="en-US">English (US)</option>
+    <option value="en-GB">English (UK)</option><option value="hi-IN">Hindi</option>
+    <option value="ta-IN">Tamil</option><option value="ml-IN">Malayalam</option><option value="ar-AE">Arabic</option>
+  </select>
+  <label class="chk"><input id="flip" type="checkbox"> Flip left/right eye tracking</label>
+  <label class="chk"><input id="usecam" type="checkbox" checked> Use camera for face tracking</label>
+  <div class="row">
+    <button class="main" id="start">Start Chitti</button>
+    <button id="ble">Connect ESP32</button>
+    <button id="close">Close</button>
+  </div>
+  <label>Test emotions</label>
+  <div class="row" id="emos"></div>
+  <div class="row"><button id="talk">Ask without wake word</button></div>
+  <div class="small">Say <b>"Hey Chitti"</b>, wait for the eyes to open wide, then talk. Chitti stays awake about 8 seconds after each answer for follow-up questions.</div>
+</div>
+
+<script>
+{
+// ---------- settings ----------
+const $=id=>document.getElementById(id);
+let cfg={key:'',model:'gemini-3.6-flash',lang:'en-IN',flip:false,usecam:true};
+try{Object.assign(cfg,JSON.parse(localStorage.getItem('chitti')||'{}'))}catch(e){}
+$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;
+function saveCfg(){cfg={key:$('key').value.trim(),model:$('model').value.trim()||'gemini-3.6-flash',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
+
+// ---------- emotions ----------
+const EMO={
+  neutral:  {w:1,   h:1,   top:0,   slant:0,   bot:0,   col:[52,227,255]},
+  happy:    {w:1.05,h:.95, top:0,   slant:0,   bot:.55, col:[60,240,255]},
+  sad:      {w:1,   h:.8,  top:.3,  slant:-.45,bot:0,   col:[80,150,255], ly:.45},
+  angry:    {w:1,   h:.85, top:.3,  slant:.55, bot:0,   col:[255,80,90]},
+  surprised:{w:1.15,h:1.25,top:0,   slant:0,   bot:0,   col:[120,240,255]},
+  sleepy:   {w:1.05,h:1,   top:.62, slant:-.1, bot:.05, col:[40,170,210], ly:.3},
+  thinking: {w:.95, h:.9,  top:.22, slant:.1,  bot:0,   col:[52,227,255], lx:.6, ly:-.6},
+  confused: {w:1,   h:.9,  top:.15, slant:.25, bot:0,   col:[52,227,255], lx:-.3, ly:.2},
+  listening:{w:1.08,h:1.08,top:0,   slant:0,   bot:0,   col:[150,250,255]},
+  love:     {w:1.1, h:1.1, top:0,   slant:0,   bot:0,   col:[255,95,165], heart:1}
+};
+const cur={w:1,h:1,top:0,slant:0,bot:0,heart:0,col:[52,227,255]};
+let emoName='neutral',baseEmo='neutral',emoTimer=null;
+function setEmotion(name,ms){
+  if(!EMO[name])name='neutral';
+  clearTimeout(emoTimer);
+  if(name!==emoName){emoName=name;send('E:'+name)}
+  if(ms)emoTimer=setTimeout(()=>setEmotion(awake?'listening':baseEmo),ms);
+}
+const emoBox=$('emos');
+Object.keys(EMO).forEach(k=>{const b=document.createElement('button');b.textContent=k;b.onclick=()=>setEmotion(k,3000);emoBox.appendChild(b)});
+
+// ---------- drawing ----------
+const cv=$('cv'),ctx=cv.getContext('2d');
+const oc=document.createElement('canvas'),octx=oc.getContext('2d');
+let W=0,H=0,dpr=1;
+function resize(){dpr=Math.min(devicePixelRatio||1,2);W=cv.width=oc.width=innerWidth*dpr;H=cv.height=oc.height=innerHeight*dpr}
+addEventListener('resize',resize);resize();
+const look={x:0,y:0},lookT={x:0,y:0};
+let blink=1,nextBlink=performance.now()+2000,blinkStart=0,speaking=false;
+const lerp=(a,b,k)=>a+(b-a)*k;
+function rrOn(g,x,y,w,h,r){g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()}
+function heartOn(g,cx,cy,s){g.beginPath();g.moveTo(cx,cy+s*.42);g.bezierCurveTo(cx-s*.75,cy-s*.05,cx-s*.45,cy-s*.62,cx,cy-s*.25);g.bezierCurveTo(cx+s*.45,cy-s*.62,cx+s*.75,cy-s*.05,cx,cy+s*.42);g.fill()}
+function eye(cx,cy,w,h,innerRight,s){
+  // drawn on an offscreen layer so lids cut the eye cleanly; the glow is added afterwards
+  const g=octx;g.fillStyle='#fff';g.globalCompositeOperation='source-over';
+  if(cur.heart>.5){const p=1+.06*Math.sin(performance.now()/180);heartOn(g,cx,cy,Math.max(w,h)*.95*p);return}
+  rrOn(g,cx-w/2,cy-h/2,w,h,Math.min(w,h)*.28);g.fill();
+  g.globalCompositeOperation='destination-out';
+  const top=cy-h/2,L=cx-w/2-4,R=cx+w/2+4;
+  if(cur.top>.01||Math.abs(cur.slant)>.01){
+    const yIn=top+h*(cur.top+cur.slant/2),yOut=top+h*(cur.top-cur.slant/2);
+    g.beginPath();g.moveTo(L,top-h);g.lineTo(R,top-h);
+    g.lineTo(R,innerRight?yIn:yOut);g.lineTo(L,innerRight?yOut:yIn);g.fill();
+  }
+  if(cur.bot>.01){const ry=w*.42;g.beginPath();g.ellipse(cx,cy+h/2+ry-h*cur.bot,w*.6,ry,0,0,Math.PI*2);g.fill()}
+  g.globalCompositeOperation='source-over';
+}
+function frame(t){
+  const T=EMO[emoName],k=.18;
+  for(const p of['w','h','top','slant','bot'])cur[p]=lerp(cur[p],T[p],k);
+  cur.heart=lerp(cur.heart,T.heart||0,.25);
+  cur.col=cur.col.map((v,i)=>lerp(v,T.col[i],.12));
+  // where to look: emotion pose > face > idle wander
+  let tx=lookT.x,ty=lookT.y;
+  if(T.lx!==undefined)tx=T.lx;if(T.ly!==undefined)ty=T.ly;
+  look.x=lerp(look.x,tx,.12);look.y=lerp(look.y,ty,.12);
+  // blinking
+  if(t>nextBlink&&!blinkStart)blinkStart=t;
+  if(blinkStart){const p=(t-blinkStart)/(emoName==='sleepy'?420:160);
+    if(p>=1){blinkStart=0;blink=1;nextBlink=t+1800+Math.random()*4200;if(Math.random()<.2)nextBlink=t+220}
+    else blink=Math.max(.06,Math.abs(1-2*p))}
+  ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);octx.clearRect(0,0,W,H);
+  const s=Math.min(W/2.5,H*.85);
+  const talk=speaking?1-.08*Math.abs(Math.sin(t/90)):1;
+  const bob=Math.sin(t/900)*s*.012;
+  const base=s*.62,gap=s*.3;
+  for(const side of[-1,1]){
+    const persp=1+look.x*.08*side;
+    const w=base*cur.w*persp,h=s*.78*cur.h*blink*talk*persp;
+    const cx=W/2+side*(base/2+gap/2)+look.x*s*.28;
+    const cy=H/2+look.y*s*.2+bob;
+    eye(cx,cy,w,h,side<0,s);
+  }
+  octx.globalCompositeOperation='source-in';octx.fillStyle=`rgb(${cur.col.map(Math.round)})`;octx.fillRect(0,0,W,H);octx.globalCompositeOperation='source-over';
+  ctx.save();ctx.shadowColor=octx.fillStyle;ctx.shadowBlur=s*.12;ctx.drawImage(oc,0,0);ctx.shadowBlur=s*.04;ctx.drawImage(oc,0,0);ctx.restore();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+// idle wandering eyes when no face
+setInterval(()=>{if(performance.now()-lastFace>1500){lookT.x=Math.random()<.4?0:(Math.random()*2-1)*.7;lookT.y=(Math.random()*2-1)*.35}},2600);
+
+// ---------- status / captions ----------
+const st={mic:'off',face:'off',esp:'off'};
+function status(k,v){if(k)st[k]=v;$('st').textContent=`mic ${st.mic} · face ${st.face} · ESP32 ${st.esp}`}
+let capTimer;
+function caption(txt,ms=6000){const c=$('cap');c.textContent=txt;c.style.opacity=1;clearTimeout(capTimer);capTimer=setTimeout(()=>c.style.opacity=0,ms)}
+
+// ---------- sound ----------
+let ac;
+function chirp(up=true){try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain();o.type='sine';
+  o.frequency.setValueAtTime(up?600:900,ac.currentTime);o.frequency.exponentialRampToValueAtTime(up?1300:450,ac.currentTime+.15);
+  g.gain.setValueAtTime(.15,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+.2);
+  o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+.22)}catch(e){}}
+
+// ---------- speech out ----------
+let voice=null;
+function pickVoice(){const v=speechSynthesis.getVoices();voice=v.find(x=>x.lang===cfg.lang)||v.find(x=>x.lang.startsWith(cfg.lang.slice(0,2)))||null}
+speechSynthesis.onvoiceschanged=pickVoice;
+function speak(text){return new Promise(res=>{
+  if(!text){res();return}
+  speaking=true;stopRec();
+  const u=new SpeechSynthesisUtterance(text);u.lang=cfg.lang;if(voice)u.voice=voice;u.pitch=1.35;u.rate=1.05;
+  const done=()=>{speaking=false;res();startRecLoop()};
+  u.onend=done;u.onerror=done;speechSynthesis.cancel();speechSynthesis.speak(u);
+})}
+
+// ---------- speech in + wake word ----------
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const WAKE=/(chit+h?[iey]+|cheet[iy]|chett[iy]|chiti|cheeti)/i;
+let rec=null,recWanted=false,recRunning=false,awake=false,awakeTimer=null,busy=false;
+function startRecLoop(){recWanted=true;if(!recRunning&&!speaking)try{rec.start()}catch(e){}}
+function stopRec(){try{rec&&rec.abort()}catch(e){}}
+function initRec(){
+  if(!SR){status('mic','not supported (use Chrome)');return}
+  rec=new SR();rec.continuous=true;rec.interimResults=true;rec.lang=cfg.lang;
+  rec.onstart=()=>{recRunning=true;status('mic',awake?'listening':'waiting for "Hey Chitti"')};
+  rec.onend=()=>{recRunning=false;if(recWanted&&!speaking)setTimeout(()=>{if(!recRunning&&!speaking)try{rec.start()}catch(e){}},300)};
+  rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){recWanted=false;status('mic','blocked – allow microphone')}};
+  rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];heard(r[0].transcript.trim(),r.isFinal)}};
+}
+function strip(t){return WAKE.test(t)?t.replace(/^.*?(chit+h?[iey]+|cheet[iy]|chett[iy]|chiti|cheeti)[\s,.!?]*/i,'').trim():t}
+function heard(txt,final){
+  if(busy||speaking)return;
+  if(!awake){
+    if(!WAKE.test(txt))return;
+    wake();
+    if(!final)return;
+  }
+  const q=strip(txt);
+  if(!final){if(q)caption(q+' …');keepAwake();return}
+  if(q.length<2){keepAwake();return}
+  ask(q);
+}
+function wake(){awake=true;chirp(true);setEmotion('surprised');setTimeout(()=>{if(awake&&!busy)setEmotion('listening')},450);status('mic','listening');keepAwake();send('W:1')}
+function keepAwake(ms=8000){clearTimeout(awakeTimer);awakeTimer=setTimeout(sleepMode,ms)}
+function sleepMode(){if(busy||speaking){keepAwake(3000);return}awake=false;chirp(false);setEmotion(baseEmo);status('mic','waiting for "Hey Chitti"');send('W:0')}
+
+// ---------- Gemini ----------
+const SYS=`You are Chitti, a small friendly robot with big expressive eyes on a phone screen, built by your owner with an Android phone and an ESP32 board.
+Reply like spoken conversation: 1 to 3 short sentences, no markdown, no emoji, no lists.
+Begin EVERY reply with exactly one emotion tag: [neutral] [happy] [sad] [angry] [surprised] [love] [thinking] [sleepy] [confused].
+If the user asks you to move, end your reply with one tag: {move:forward} {move:back} {move:left} {move:right} {move:stop}.
+Reply in the same language the user speaks.`;
+const hist=[];
+async function gemini(q){
+  if(!cfg.key)return '[sad] I need a Gemini API key. Tap my eyes and open the setup.';
+  hist.push({role:'user',parts:[{text:q+(faceVisible()?' (you can see a person in front of you)':'')}]});
+  while(hist.length>14)hist.shift();
+  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`,{
+    method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':cfg.key},
+    body:JSON.stringify({systemInstruction:{parts:[{text:SYS}]},contents:hist,generationConfig:{temperature:.8,maxOutputTokens:2048}})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){hist.pop();throw new Error(j.error?.message||('HTTP '+r.status))}
+  const t=(j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('').trim()||'[confused] Hmm, I lost my words.';
+  hist.push({role:'model',parts:[{text:t}]});
+  return t;
+}
+async function ask(q){
+  busy=true;clearTimeout(awakeTimer);stopRec();
+  caption('You: '+q);setEmotion('thinking');
+  let reply;
+  try{reply=await gemini(q)}catch(e){reply='[sad] Sorry, my brain is not answering. '+e.message}
+  const em=(reply.match(/\[(\w+)\]/)||[])[1]?.toLowerCase();
+  const mv=(reply.match(/\{move:(\w+)\}/i)||[])[1]?.toLowerCase();
+  const text=reply.replace(/\[\w+\]/g,'').replace(/\{move:\w+\}/gi,'').replace(/[*#_`]/g,'').trim();
+  setEmotion(EMO[em]?em:'neutral');
+  if(mv)send('M:'+mv);
+  caption(text,9000);
+  busy=false;
+  await speak(text);
+  if(awake){setEmotion(emoName,2500);keepAwake(8000)}
+}
+
+// ---------- face tracking (MediaPipe) ----------
+const vid=$('vid');
+let det=null,lastFace=-1e9,faceGoneSince=performance.now();
+const faceVisible=()=>performance.now()-lastFace<1500;
+async function startFace(){
+  try{
+    status('face','starting');
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:320},height:{ideal:240}},audio:false});
+    vid.srcObject=stream;await vid.play();
+    const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {FaceDetector,FilesetResolver}=await import(V+'/vision_bundle.mjs');
+    const fs=await FilesetResolver.forVisionTasks(V+'/wasm');
+    const opts=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite',delegate:d},runningMode:'VIDEO',minDetectionConfidence:.5});
+    try{det=await FaceDetector.createFromOptions(fs,opts('GPU'))}catch(e){det=await FaceDetector.createFromOptions(fs,opts('CPU'))}
+    status('face','on');
+    setInterval(faceTick,100);
+  }catch(e){status('face','error: '+e.message)}
+}
+function faceTick(){
+  if(!det||vid.readyState<2)return;
+  const now=performance.now();
+  let res;try{res=det.detectForVideo(vid,now)}catch(e){return}
+  const d=res.detections||[];
+  if(!d.length){if(faceVisible())faceGoneSince=now;
+    if(!awake&&baseEmo!=='sleepy'&&now-lastFace>90000){baseEmo='sleepy';if(emoName==='neutral')setEmotion('sleepy')}
+    return}
+  const b=d.reduce((a,c)=>c.boundingBox.width>a.boundingBox.width?c:a).boundingBox;
+  const cx=(b.originX+b.width/2)/vid.videoWidth,cy=(b.originY+b.height/2)/vid.videoHeight;
+  const wasGone=now-lastFace>4000;
+  lastFace=now;
+  lookT.x=Math.max(-1,Math.min(1,(0.5-cx)*2.2*(cfg.flip?-1:1)));
+  lookT.y=Math.max(-1,Math.min(1,(cy-0.5)*2));
+  if(baseEmo==='sleepy'){baseEmo='neutral'}
+  if(wasGone&&!busy&&!speaking){setEmotion('happy',1800);send('F:1')}
+}
+
+// ---------- ESP32 over Bluetooth LE (Nordic UART) ----------
+const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e',NUS_RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+let bleChr=null,bleQ=Promise.resolve();
+async function connectBLE(){
+  if(!navigator.bluetooth){status('esp','Web Bluetooth not available');return}
+  try{
+    const dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Chitti'}],optionalServices:[NUS]});
+    status('esp','connecting');
+    const srv=await dev.gatt.connect();
+    bleChr=await (await srv.getPrimaryService(NUS)).getCharacteristic(NUS_RX);
+    dev.addEventListener('gattserverdisconnected',()=>{bleChr=null;status('esp','disconnected')});
+    status('esp','connected');send('E:'+emoName);
+  }catch(e){status('esp','error: '+e.message)}
+}
+function send(cmd){if(!bleChr)return;const data=new TextEncoder().encode(cmd+'\n');bleQ=bleQ.then(()=>bleChr.writeValue(data)).catch(()=>{})}
+
+// ---------- start / UI ----------
+let wakeLock=null;
+async function keepScreenOn(){try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&started)keepScreenOn()});
+let started=false;
+$('start').onclick=async()=>{
+  saveCfg();pickVoice();
+  $('panel').classList.remove('on');
+  try{await document.documentElement.requestFullscreen()}catch(e){}
+  keepScreenOn();chirp(true);
+  speechSynthesis.speak(new SpeechSynthesisUtterance(''));// unlock speech on Android
+  if(!started){started=true;initRec();if(cfg.usecam)startFace()}
+  if(rec)rec.lang=cfg.lang;
+  stopRec();startRecLoop();
+  setEmotion('happy',1500);caption('Say "Hey Chitti"',4000);
+};
+$('ble').onclick=connectBLE;
+$('close').onclick=()=>{saveCfg();$('panel').classList.remove('on')};
+$('talk').onclick=()=>{saveCfg();$('panel').classList.remove('on');if(!started)$('start').click();else wake()};
+cv.addEventListener('click',()=>$('panel').classList.toggle('on'));
+status();
+}
+</script>
+</body>
+</html>
