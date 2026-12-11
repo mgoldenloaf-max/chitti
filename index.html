@@ -21,6 +21,10 @@ input,select{width:100%;box-sizing:border-box;font-size:16px;padding:10px;border
 button{font-size:15px;padding:10px 14px;border-radius:10px;border:0;background:#1b3b50;color:#e8f7ff;min-height:44px}
 button.main{background:#22c7f0;color:#001018;font-weight:700}
 .small{font-size:12px;opacity:.7;margin-top:10px;line-height:1.5}
+
+.pad{display:grid;grid-template-columns:repeat(3,64px);gap:8px;margin-top:8px;touch-action:none}.pad button{font-size:22px;height:56px}
+.person{background:#16303f}
+input[type=range]{padding:0;height:36px}
 #vid{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
 </style>
 </head>
@@ -56,6 +60,24 @@ button.main{background:#22c7f0;color:#001018;font-weight:700}
   <label>Test emotions</label>
   <div class="row" id="emos"></div>
   <div class="row"><button id="talk">Ask without wake word</button></div>
+
+  <label for="pname">Teach Chitti a face</label>
+  <div class="row"><input id="pname" placeholder="Person's name" style="flex:1;width:auto"><button id="enroll">Remember face</button></div>
+  <div class="small">Start Chitti first. Then stand in front of the phone in good light and turn your head a little while it learns (about 5 seconds). Tap a name to forget it.</div>
+  <div class="row" id="people"></div>
+
+  <label>Drive (press and hold)</label>
+  <div class="pad" id="pad">
+    <span></span><button data-d="1,1">▲</button><span></span>
+    <button data-d="-1,1">◀</button><button data-d="0,0">■</button><button data-d="1,-1">▶</button>
+    <span></span><button data-d="-1,-1">▼</button><span></span>
+  </div>
+  <label for="spd">Wheel speed: <span id="spdv">180</span></label>
+  <input id="spd" type="range" min="80" max="255" value="180">
+  <label for="pan">Head turn</label>
+  <input id="pan" type="range" min="20" max="160" value="90">
+  <label class="chk"><input id="track" type="checkbox" checked> Head turns to follow faces</label>
+  <label class="chk"><input id="rev" type="checkbox"> Reverse head direction (if it turns away from you)</label>
   <div class="small">Say <b>"Hey Chitti"</b>, wait for the eyes to open wide, then talk. Chitti stays awake about 8 seconds after each answer for follow-up questions.</div>
 </div>
 
@@ -63,10 +85,10 @@ button.main{background:#22c7f0;color:#001018;font-weight:700}
 {
 // ---------- settings ----------
 const $=id=>document.getElementById(id);
-let cfg={key:'',model:'gemini-3.6-flash',lang:'en-IN',flip:false,usecam:true};
+let cfg={key:'',model:'gemini-3.6-flash',lang:'en-IN',flip:false,usecam:true,track:true,rev:false};
 try{Object.assign(cfg,JSON.parse(localStorage.getItem('chitti')||'{}'))}catch(e){}
-$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;
-function saveCfg(){cfg={key:$('key').value.trim(),model:$('model').value.trim()||'gemini-3.6-flash',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
+$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;$('track').checked=cfg.track;$('rev').checked=cfg.rev;
+function saveCfg(){cfg={key:$('key').value.trim(),model:$('model').value.trim()||'gemini-3.6-flash',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked,track:$('track').checked,rev:$('rev').checked};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
 
 // ---------- emotions ----------
 const EMO={
@@ -191,7 +213,7 @@ function initRec(){
   rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){recWanted=false;status('mic','blocked – allow microphone')}};
   rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];heard(r[0].transcript.trim(),r.isFinal)}};
 }
-function strip(t){return WAKE.test(t)?t.replace(/^.*?(chit+h?[iey]+|cheet[iy]|chett[iy]|chiti|cheeti)[\s,.!?]*/i,'').trim():t}
+function strip(t){return WAKE.test(t)?t.replace(/^.*?(chit+h?[iey]+|cheet[iy]|chett[iy]|chiti|cheeti)[\s,.!?]{0,9}/i,'').trim():t}
 function heard(txt,final){
   if(busy||speaking)return;
   if(!awake){
@@ -213,11 +235,14 @@ const SYS=`You are Chitti, a small friendly robot with big expressive eyes on a 
 Reply like spoken conversation: 1 to 3 short sentences, no markdown, no emoji, no lists.
 Begin EVERY reply with exactly one emotion tag: [neutral] [happy] [sad] [angry] [surprised] [love] [thinking] [sleepy] [confused].
 If the user asks you to move, end your reply with one tag: {move:forward} {move:back} {move:left} {move:right} {move:stop}.
+If the user asks you to turn or look with your head, add one tag: {head:left} {head:right} {head:center}.
+If you know the person's name, use it now and then.
 Reply in the same language the user speaks.`;
 const hist=[];
 async function gemini(q){
   if(!cfg.key)return '[sad] I need a Gemini API key. Tap my eyes and open the setup.';
-  hist.push({role:'user',parts:[{text:q+(faceVisible()?' (you can see a person in front of you)':'')}]});
+  const seen=faceVisible()?(curPerson?` (you can see ${curPerson} in front of you)`:' (you can see a person you do not know yet)'):'';
+  hist.push({role:'user',parts:[{text:q+seen}]});
   while(hist.length>14)hist.shift();
   const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`,{
     method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':cfg.key},
@@ -235,9 +260,11 @@ async function ask(q){
   try{reply=await gemini(q)}catch(e){reply='[sad] Sorry, my brain is not answering. '+e.message}
   const em=(reply.match(/\[(\w+)\]/)||[])[1]?.toLowerCase();
   const mv=(reply.match(/\{move:(\w+)\}/i)||[])[1]?.toLowerCase();
-  const text=reply.replace(/\[\w+\]/g,'').replace(/\{move:\w+\}/gi,'').replace(/[*#_`]/g,'').trim();
+  const hd=(reply.match(/\{head:(\w+)\}/i)||[])[1]?.toLowerCase();
+  const text=reply.replace(/\[\w+\]/g,'').replace(/\{(move|head):\w+\}/gi,'').replace(/[*#_`]/g,'').trim();
   setEmotion(EMO[em]?em:'neutral');
   if(mv)send('M:'+mv);
+  if(hd){pan=hd==='left'?(cfg.rev?140:40):hd==='right'?(cfg.rev?40:140):90;manualUntil=performance.now()+6000;sendHead(true)}
   caption(text,9000);
   busy=false;
   await speak(text);
@@ -260,6 +287,8 @@ async function startFace(){
     try{det=await FaceDetector.createFromOptions(fs,opts('GPU'))}catch(e){det=await FaceDetector.createFromOptions(fs,opts('CPU'))}
     status('face','on');
     setInterval(faceTick,100);
+    setInterval(recogTick,1500);
+    if(people.length)loadFaceApi().catch(e=>status('face','on (recognition failed)'));
   }catch(e){status('face','error: '+e.message)}
 }
 function faceTick(){
@@ -268,6 +297,7 @@ function faceTick(){
   let res;try{res=det.detectForVideo(vid,now)}catch(e){return}
   const d=res.detections||[];
   if(!d.length){if(faceVisible())faceGoneSince=now;
+    if(cfg.track&&now>manualUntil&&now-lastFace>6000&&(Math.abs(pan-90)>1||Math.abs(tilt-90)>1)){pan+=Math.sign(90-pan);tilt+=Math.sign(90-tilt);sendHead()}
     if(!awake&&baseEmo!=='sleepy'&&now-lastFace>90000){baseEmo='sleepy';if(emoName==='neutral')setEmotion('sleepy')}
     return}
   const b=d.reduce((a,c)=>c.boundingBox.width>a.boundingBox.width?c:a).boundingBox;
@@ -277,7 +307,13 @@ function faceTick(){
   lookT.x=Math.max(-1,Math.min(1,(0.5-cx)*2.2*(cfg.flip?-1:1)));
   lookT.y=Math.max(-1,Math.min(1,(cy-0.5)*2));
   if(baseEmo==='sleepy'){baseEmo='neutral'}
-  if(wasGone&&!busy&&!speaking){setEmotion('happy',1800);send('F:1')}
+  if(cfg.track&&now>manualUntil){
+    const ex=(cx-0.5)*(cfg.flip?-1:1)*(cfg.rev?-1:1),ey=cy-0.5;
+    if(Math.abs(ex)>.08)pan=Math.max(20,Math.min(160,pan-ex*6));
+    if(Math.abs(ey)>.12)tilt=Math.max(60,Math.min(120,tilt+ey*4));
+    sendHead();
+  }
+  if(wasGone){curPerson=null;unknownHits=0;if(!busy&&!speaking){setEmotion('happy',1800);send('F:1')}}
 }
 
 // ---------- ESP32 over Bluetooth LE (Nordic UART) ----------
@@ -295,6 +331,99 @@ async function connectBLE(){
   }catch(e){status('esp','error: '+e.message)}
 }
 function send(cmd){if(!bleChr)return;const data=new TextEncoder().encode(cmd+'\n');bleQ=bleQ.then(()=>bleChr.writeValue(data)).catch(()=>{})}
+
+// ---------- head + wheels ----------
+let pan=90,tilt=90,lastSentPan=-1,lastSentTilt=-1,lastHeadSend=0,manualUntil=0;
+function sendHead(force){
+  const now=performance.now();
+  if(!force&&((Math.abs(pan-lastSentPan)<1.5&&Math.abs(tilt-lastSentTilt)<1.5)||now-lastHeadSend<120))return;
+  lastSentPan=pan;lastSentTilt=tilt;lastHeadSend=now;
+  send(`H:${Math.round(pan)},${Math.round(tilt)}`);$('pan').value=Math.round(pan);
+}
+$('pan').oninput=e=>{pan=+e.target.value;manualUntil=performance.now()+5000;sendHead(true)};
+$('spd').oninput=e=>$('spdv').textContent=e.target.value;
+let driveTimer=null;
+function driveCmd(btn){const [l,r]=btn.dataset.d.split(',').map(Number),v=+$('spd').value;send(`D:${l*v},${r*v}`)}
+function stopDrive(){clearInterval(driveTimer);driveTimer=null;send('D:0,0')}
+$('pad').querySelectorAll('button').forEach(b=>{
+  b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);clearInterval(driveTimer);driveCmd(b);
+    if(b.dataset.d!=='0,0')driveTimer=setInterval(()=>driveCmd(b),150)});
+  ['pointerup','pointercancel','lostpointercapture'].forEach(ev=>b.addEventListener(ev,()=>{if(driveTimer)stopDrive()}));
+});
+
+// ---------- face recognition (face-api, runs on the phone) ----------
+const FA='https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15';
+let fapi=null,fapiLoading=null,people=[],curPerson=null,unknownHits=0,enrolling=false,recogBusy=false;
+const lastGreet={};let lastUnknownGreet=-1e9;
+try{people=JSON.parse(localStorage.getItem('chitti_people')||'[]')}catch(e){}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function savePeople(){try{localStorage.setItem('chitti_people',JSON.stringify(people))}catch(e){caption('Could not save faces on this phone')}}
+function renderPeople(){const box=$('people');box.textContent='';
+  people.forEach(p=>{const b=document.createElement('button');b.className='person';b.textContent=p.name+' ✕';
+    b.onclick=()=>{if(confirm(`Forget ${p.name}'s face?`)){people=people.filter(x=>x!==p);savePeople();renderPeople()}};box.appendChild(b)});
+  if(!people.length){const d=document.createElement('div');d.className='small';d.textContent='No faces saved yet.';box.appendChild(d)}}
+renderPeople();
+function loadFaceApi(){
+  if(fapi)return Promise.resolve(fapi);
+  if(fapiLoading)return fapiLoading;
+  fapiLoading=(async()=>{
+    await new Promise((res,rej)=>{const sc=document.createElement('script');sc.src=FA+'/dist/face-api.js';sc.onload=res;sc.onerror=()=>rej(new Error('Could not load face recognition'));document.head.appendChild(sc)});
+    const M=FA+'/model';
+    await faceapi.nets.tinyFaceDetector.loadFromUri(M);
+    await faceapi.nets.faceLandmark68TinyNet.loadFromUri(M);
+    await faceapi.nets.faceRecognitionNet.loadFromUri(M);
+    fapi=faceapi;status('face','on + recognition');return fapi;
+  })();
+  fapiLoading.catch(()=>{fapiLoading=null});
+  return fapiLoading;
+}
+async function describe(){
+  const r=await fapi.detectSingleFace(vid,new fapi.TinyFaceDetectorOptions({inputSize:224,scoreThreshold:.5})).withFaceLandmarks(true).withFaceDescriptor();
+  return r?r.descriptor:null;
+}
+function whoIs(d){let best=null,bd=9;
+  for(const p of people)for(const x of p.d){let s2=0;for(let i=0;i<128;i++){const t=d[i]-x[i];s2+=t*t}const dist=Math.sqrt(s2);if(dist<bd){bd=dist;best=p.name}}
+  return bd<.5?best:null}
+async function recogTick(){
+  if(!fapi||enrolling||recogBusy||!people.length||!faceVisible())return;
+  recogBusy=true;
+  try{
+    const d=await describe();if(!d)return;
+    const name=whoIs(d),now=performance.now();
+    if(name){unknownHits=0;
+      if(name!==curPerson){curPerson=name;send('P:'+name)}
+      if(now-(lastGreet[name]||-1e9)>300000)greet(name);
+    }else if(++unknownHits>=3&&!curPerson&&now-lastUnknownGreet>600000){
+      lastUnknownGreet=now;
+      if(!busy&&!speaking&&!awake){setEmotion('confused',2500);speak("Hello! I don't know you yet. Tap my eyes to teach me your name.")}
+    }
+  }catch(e){}finally{recogBusy=false}
+}
+function greet(name){
+  if(busy||speaking||awake)return;
+  lastGreet[name]=performance.now();
+  const lines=[`Hi ${name}!`,`Hello ${name}, nice to see you!`,`Hey ${name}! Welcome back.`];
+  setEmotion('happy',2500);speak(lines[Math.floor(Math.random()*lines.length)]);
+}
+$('enroll').onclick=async()=>{
+  const name=$('pname').value.trim();
+  if(!name){caption('Type a name first');return}
+  if(!started||!cfg.usecam){caption('Tap Start Chitti (with camera on) first');return}
+  enrolling=true;$('enroll').disabled=true;$('enroll').textContent='Learning…';
+  try{
+    caption('Loading face memory…',20000);await loadFaceApi();
+    caption(`${name}, look at the phone and turn your head a little…`,20000);
+    const ds=[];
+    for(let i=0;i<24&&ds.length<6;i++){const d=await describe();if(d)ds.push(Array.from(d,v=>+v.toFixed(4)));await sleep(300)}
+    if(ds.length<3){caption('I could not see a face clearly. Try more light.');return}
+    const p=people.find(x=>x.name.toLowerCase()===name.toLowerCase());
+    if(p)p.d=p.d.concat(ds).slice(-12);else people.push({name,d:ds});
+    savePeople();renderPeople();$('pname').value='';
+    curPerson=name;lastGreet[name]=performance.now();
+    caption(`Saved ${name}`);setEmotion('love',2500);speak(`Nice to meet you, ${name}!`);
+  }catch(e){caption(e.message)}
+  finally{enrolling=false;$('enroll').disabled=false;$('enroll').textContent='Remember face'}
+};
 
 // ---------- start / UI ----------
 let wakeLock=null;
