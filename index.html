@@ -61,6 +61,7 @@ input[type=range]{padding:0;height:36px}
     <option value="phone">Phone speech recognition (fastest)</option>
     <option value="gemini">Gemini listens (works on every phone)</option>
   </select>
+  <label class="chk"><input id="nowake" type="checkbox" checked> Answer without "Hey Chitti" when someone is in front of the camera</label>
   <label class="chk"><input id="flip" type="checkbox"> Flip left/right eye tracking</label>
   <label class="chk"><input id="usecam" type="checkbox" checked> Use camera for face tracking</label>
   <div class="row">
@@ -99,13 +100,13 @@ input[type=range]{padding:0;height:36px}
 {
 // ---------- settings ----------
 const $=id=>document.getElementById(id);
-let cfg={key:'',model:'gemini-3.5-flash-lite',lang:'en-IN',flip:false,usecam:true,track:true,rev:false,strict:0.45,ears:'phone'};
+let cfg={key:'',model:'gemini-3.5-flash-lite',lang:'en-IN',flip:false,usecam:true,track:true,rev:false,strict:0.45,ears:'phone',nowake:true};
 const IOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 if(IOS)cfg.ears='gemini';   // Safari's own speech recognition is unreliable
 try{Object.assign(cfg,JSON.parse(localStorage.getItem('chitti')||'{}'))}catch(e){}
 if(cfg.mv!==2){cfg.model='gemini-3.5-flash-lite';cfg.mv=2}  // switch old setups to the fast model once
-$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;$('track').checked=cfg.track;$('rev').checked=cfg.rev;$('strict').value=cfg.strict;$('ears').value=cfg.ears;$('strictv').textContent=(+cfg.strict).toFixed(2);
-function saveCfg(){cfg={key:$('key').value.replace(/["'\s]/g,''),strict:+$('strict').value,mv:2,model:$('model').value.trim()||'gemini-3.5-flash-lite',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked,track:$('track').checked,rev:$('rev').checked,ears:$('ears').value};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
+$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;$('track').checked=cfg.track;$('rev').checked=cfg.rev;$('strict').value=cfg.strict;$('ears').value=cfg.ears;$('nowake').checked=cfg.nowake;$('strictv').textContent=(+cfg.strict).toFixed(2);
+function saveCfg(){cfg={key:$('key').value.replace(/["'\s]/g,''),strict:+$('strict').value,mv:2,model:$('model').value.trim()||'gemini-3.5-flash-lite',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked,track:$('track').checked,rev:$('rev').checked,ears:$('ears').value,nowake:$('nowake').checked};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
 
 // ---------- emotions ----------
 const EMO={
@@ -258,7 +259,11 @@ function heard(txt,final){
   dbg('heard: "'+txt.slice(-40)+'"'+(final?'':' …'));
   if(busy||speaking)return;
   if(!awake){
-    if(!WAKE.test(txt))return;
+    if(!WAKE.test(txt)){
+      // someone is facing Chitti: talk without the wake word
+      if(final&&cfg.nowake&&faceVisible()&&txt.trim().length>=3)ask(txt.trim());
+      return;
+    }
     wake();
     if(!final)return;
   }
@@ -444,7 +449,7 @@ function toWav(frames,rate){   // 16 kHz mono 16-bit WAV, base64
 function sendClip(frames){
   if(!cfg.key){caption('Add your Gemini API key in settings first',6000);return}
   dbg('sending what I heard to Gemini…');
-  const rule=awake?'Chitti is awake, so answer what the speaker said.'
+  const rule=(awake||(cfg.nowake&&faceVisible()))?'Someone is talking to Chitti, so answer what the speaker said (if it is only noise, reply with exactly [ignore]).'
     :'Only answer if the speaker calls Chitti by name (for example "Hey Chitti"). If they do not call Chitti, or it is only noise or music, reply with exactly [ignore] and nothing else.';
   ask(null,{role:'user',parts:[{inlineData:{mimeType:'audio/wav',data:toWav(frames,ge.rate)}},
     {text:`This is sound from your microphone. ${rule} When you answer, first write one line "YOU: " followed by exactly what the speaker said, then on the next line give your spoken reply following your normal rules.${seenText()}`}]});
@@ -669,7 +674,7 @@ $('micr').onclick=async()=>{saveCfg();getAC();if(!started){startChitti();return}
 $('ears').addEventListener('change',()=>{saveCfg();applyEars()});
 async function sendTyped(){const v=$('say').value.trim();if(!v||busy)return;$('say').value='';$('panel').classList.remove('on');if(!started){greeted=true;await startChitti()}ask(v)}
 $('sayb').onclick=sendTyped;$('say').addEventListener('keydown',e=>{if(e.key==='Enter')sendTyped()});
-['key','model','lang','flip','usecam','track','rev','ears'].forEach(id=>$(id).addEventListener('change',saveCfg));
+['key','model','lang','flip','usecam','track','rev','ears','nowake'].forEach(id=>$(id).addEventListener('change',saveCfg));
 $('lang').addEventListener('change',()=>{pickVoice();if(rec){rec.lang=cfg.lang;stopRec()}caption('Language changed. Say "Hey Chitti" in your language.',5000)});
 $('close').onclick=()=>{saveCfg();$('panel').classList.remove('on')};
 $('talk').onclick=()=>{saveCfg();$('panel').classList.remove('on');if(!started)$('start').click();else wake()};
