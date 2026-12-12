@@ -98,6 +98,8 @@ input[type=range]{padding:0;height:36px}
 // ---------- settings ----------
 const $=id=>document.getElementById(id);
 let cfg={key:'',model:'gemini-3.5-flash-lite',lang:'en-IN',flip:false,usecam:true,track:true,rev:false,strict:0.45,ears:'phone'};
+const IOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+if(IOS)cfg.ears='gemini';   // Safari's own speech recognition is unreliable
 try{Object.assign(cfg,JSON.parse(localStorage.getItem('chitti')||'{}'))}catch(e){}
 if(cfg.mv!==2){cfg.model='gemini-3.5-flash-lite';cfg.mv=2}  // switch old setups to the fast model once
 $('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;$('track').checked=cfg.track;$('rev').checked=cfg.rev;$('strict').value=cfg.strict;$('ears').value=cfg.ears;$('strictv').textContent=(+cfg.strict).toFixed(2);
@@ -196,7 +198,8 @@ function caption(txt,ms=6000){const c=$('cap');c.textContent=txt;c.style.opacity
 
 // ---------- sound ----------
 let ac;
-function chirp(up=true){try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain();o.type='sine';
+function getAC(){if(!ac)ac=new (window.AudioContext||window.webkitAudioContext)();if(ac.state==='suspended')ac.resume().catch(()=>{});return ac}
+function chirp(up=true){try{getAC();const o=ac.createOscillator(),g=ac.createGain();o.type='sine';
   o.frequency.setValueAtTime(up?600:900,ac.currentTime);o.frequency.exponentialRampToValueAtTime(up?1300:450,ac.currentTime+.15);
   g.gain.setValueAtTime(.15,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+.2);
   o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+.22)}catch(e){}}
@@ -396,13 +399,13 @@ async function startGeminiEars(){
   if(ge.on)return;
   try{ge.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}})}
   catch(e){micBlocked();return}
-  ge.ctx=new (window.AudioContext||window.webkitAudioContext)();ge.rate=ge.ctx.sampleRate;
-  const src=ge.ctx.createMediaStreamSource(ge.stream);ge.proc=ge.ctx.createScriptProcessor(4096,1,1);
+  ge.ctx=getAC();ge.rate=ge.ctx.sampleRate;
+  const src=ge.src=ge.ctx.createMediaStreamSource(ge.stream);ge.proc=ge.ctx.createScriptProcessor(4096,1,1);
   const mute=ge.ctx.createGain();mute.gain.value=0;src.connect(ge.proc);ge.proc.connect(mute);mute.connect(ge.ctx.destination);
   ge.proc.onaudioprocess=e=>earBlock(e.inputBuffer.getChannelData(0));
   ge.on=true;status('mic','Gemini listening – say "Hey Chitti"');
 }
-function stopGeminiEars(){ge.resume=false;if(!ge.on)return;ge.on=false;try{ge.proc.disconnect();ge.stream.getTracks().forEach(t=>t.stop());ge.ctx.close()}catch(e){}}
+function stopGeminiEars(){ge.resume=false;if(!ge.on)return;ge.on=false;try{ge.src.disconnect();ge.proc.disconnect();ge.stream.getTracks().forEach(t=>t.stop())}catch(e){}}   // keep the AudioContext: iPhone only allows creating it during a tap
 // an open microphone puts Android into "call mode", which silences normal speaker sound,
 // so the mic is closed while Chitti talks and reopened afterwards
 function pauseEars(){if(!ge.on)return false;stopGeminiEars();ge.resume=true;return true}
@@ -497,7 +500,7 @@ function faceTick(){
 const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e',NUS_RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 let bleChr=null,bleQ=Promise.resolve();
 async function connectBLE(){
-  if(!navigator.bluetooth){status('esp','Web Bluetooth not available');return}
+  if(!navigator.bluetooth){status('esp','not supported in this browser');caption(IOS?'iPhone Safari cannot use Bluetooth devices. Use Chrome on Android, or the free Bluefy app on iPhone.':'This browser cannot use Bluetooth devices. Use Chrome on Android.',10000);return}
   try{
     const dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Chitti'}],optionalServices:[NUS]});
     status('esp','connecting');
@@ -637,6 +640,8 @@ async function askMic(){
 }
 async function startChitti(){
   saveCfg();pickVoice();
+  getAC();   // iPhone: sound must be switched on directly inside the tap
+  if(!greeted){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}
   $('panel').classList.remove('on');
   try{await document.documentElement.requestFullscreen()}catch(e){}
   keepScreenOn();chirp(true);
@@ -654,7 +659,7 @@ async function startChitti(){
 }
 $('start').onclick=startChitti;
 $('ble').onclick=connectBLE;
-$('micr').onclick=async()=>{saveCfg();if(!started){startChitti();return}
+$('micr').onclick=async()=>{saveCfg();getAC();if(!started){startChitti();return}
   status('mic','restarting…');const ok=await askMic();if(!ok)return;
   stopGeminiEars();stopRec();recRunning=false;setTimeout(applyEars,400);$('panel').classList.remove('on')};
 $('ears').addEventListener('change',()=>{saveCfg();applyEars()});
