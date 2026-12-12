@@ -56,7 +56,8 @@ input[type=range]{padding:0;height:36px}
   </select>
   <label for="myrep">My own replies, one per line: what you say =&gt; what Chitti says</label>
   <textarea id="myrep" rows="4" placeholder="good night =&gt; Good night! Sweet dreams.&#10;kaise ho =&gt; Main bilkul theek hoon!&#10;what is your favourite food =&gt; [love] I love electricity!"></textarea>
-  <div class="small">Works in any language. Start an answer with [happy], [sad], [love]… to choose the eyes, or end it with {move:forward} to drive.</div>
+  <div class="row"><button id="repsave" class="main">Save my replies</button><span id="repcount" class="small" style="align-self:center;margin:0"></span></div>
+  <div class="small">One line each: <b>question =&gt; answer</b>. Use <b>|</b> for more ways to ask or more answers, e.g. <b>hi | hello =&gt; Hello! | Hi there!</b> (Chitti picks one answer). Works in any language. Start an answer with [happy], [sad], [love]… to choose the eyes, or end it with {move:forward} to drive. Replies are saved on this phone.</div>
   <label for="lang">Speech language</label>
   <select id="lang">
     <option value="en-IN">English (India)</option><option value="en-US">English (US)</option>
@@ -468,14 +469,22 @@ const BUILTIN=[
   [/be sad|cry/,()=>'[sad] Boo hoo, I feel sad.'],
   [/surprise/,()=>'[surprised] Wow! What a surprise!'],
 ];
+// each line: "question | other way to ask => answer | other answer"
 function myReplies(){
-  return (cfg.myrep||'').split('\n').map(l=>{const m=l.match(/^(.*?)\s*(=>|=)\s*(.+)$/);return m?[normTxt(m[1]),m[3].trim()]:null}).filter(x=>x&&x[0].length>=2);
+  const out=[];
+  (cfg.myrep||'').split('\n').forEach(l=>{
+    const m=l.match(/^(.*?)\s*(=>|=)\s*(.+)$/);if(!m)return;
+    const answers=m[3].split('|').map(a=>a.trim()).filter(Boolean);if(!answers.length)return;
+    m[1].split('|').map(normTxt).filter(q=>q.length>=2).forEach(q=>out.push([q,answers]));
+  });
+  return out;
 }
 function localReply(q){
   const t=normTxt(q);if(!t)return null;
   // your own replies first (longest match wins), then the built-in ones
   const mine=myReplies().filter(([w])=>t===w||t.includes(w)).sort((a,b)=>b[0].length-a[0].length)[0];
-  let r=mine?(/^\s*\[/.test(mine[1])?mine[1]:'[happy] '+mine[1]):null;
+  const ans=mine?pick(mine[1]):null;
+  let r=ans?(/^\s*\[/.test(ans)?ans:'[happy] '+ans):null;
   if(!r)for(const [re,fn] of BUILTIN)if(re.test(t)){r=fn();break}
   return r?r.replace(/\{n\}/g,curPerson?' '+curPerson:''):null;
 }
@@ -794,6 +803,11 @@ async function importData(f){
   }catch(e){caption('Could not import: '+e.message,8000)}
 }
 $('exp').onclick=exportData;
+function repCount(){const n=myReplies().length;$('repcount').textContent=n?`${n} saved`:'';return n}
+let repT=null;
+$('myrep').addEventListener('input',()=>{clearTimeout(repT);repT=setTimeout(()=>{saveCfg();repCount()},800)});   // autosave while typing
+$('repsave').onclick=()=>{saveCfg();const n=repCount();caption(n?`Saved ${n} replies. Try asking me one!`:'No replies found. Write them like: question => answer',6000)};
+repCount();
 $('imp').onclick=()=>$('impf').click();
 $('impf').onchange=e=>{const f=e.target.files[0];if(f)importData(f);e.target.value=''};
 
