@@ -52,7 +52,9 @@ input[type=range]{padding:0;height:36px}
   <select id="lang">
     <option value="en-IN">English (India)</option><option value="en-US">English (US)</option>
     <option value="en-GB">English (UK)</option><option value="hi-IN">Hindi</option>
-    <option value="ta-IN">Tamil</option><option value="ml-IN">Malayalam</option><option value="ar-AE">Arabic</option>
+    <option value="ta-IN">Tamil</option><option value="ml-IN">Malayalam</option><option value="te-IN">Telugu</option>
+    <option value="kn-IN">Kannada</option><option value="bn-IN">Bengali</option><option value="mr-IN">Marathi</option>
+    <option value="gu-IN">Gujarati</option><option value="ur-PK">Urdu</option><option value="ar-AE">Arabic</option>
   </select>
   <label for="ears">Listening mode</label>
   <select id="ears">
@@ -231,7 +233,9 @@ function speak(text){sayChunk(text);return ttsIdle()}
 
 // ---------- speech in + wake word ----------
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-const WAKE_SRC='(chit+h?[iey]+|cheet[iy]+|chett[iy]+|chiti|cheeti|(?:hey|hi|ok)\\s+(?:city|kitty|chetty|shitty|chilly|cheetah))';
+// the name as phones write it in English and in Indian/Arabic scripts
+const WAKE_SRC='(chit+h?[iey]+|cheet[iy]+|chett[iy]+|chiti|cheeti|(?:hey|hi|ok)\\s+(?:city|kitty|chetty|shitty|chilly|cheetah)'+
+  '|चिट्टी|चिट्टि|चिट्ठी|चिटी|ചിട്ടി|ചിട്ടീ|ചിറ്റി|சிட்டி|చిట్టి|ಚಿಟ್ಟಿ|চিট্টি|চিটি|ચિટ્ટી|چٹی|چھٹی|شيتي|تشيتي|جيتي|تشتي)';
 const WAKE=new RegExp(WAKE_SRC,'i'),WAKE_STRIP=new RegExp('^.*?'+WAKE_SRC+'[\\s,.!?]{0,9}','i');
 const ANDROID=/Android/i.test(navigator.userAgent);
 let rec=null,recWanted=false,recRunning=false,awake=false,awakeTimer=null,busy=false;
@@ -371,7 +375,7 @@ async function ask(q,audio){
       if(m){const e=m[1].toLowerCase();setEmotion(EMO[e]?e:'neutral');emoDone=true}
       else if(!/^\s*\[/.test(f)||f.length>15){if(f.trim())setEmotion('neutral');emoDone=!!f.trim()}}
     const clean=cleanText(f);if(clean)caption(clean,15000);
-    const rest=clean.slice(spoken),re=/[.!?।]+["')]?(\s|$)/g;let m,last=-1;
+    const rest=clean.slice(spoken),re=/[.!?।؟]+["')]?(\s|$)/g;let m,last=-1;
     while((m=re.exec(rest)))last=m.index+m[0].length;
     if(last>0){sayChunk(rest.slice(0,last));spoken+=last}   // speak each finished sentence right away
   };
@@ -666,6 +670,7 @@ $('ears').addEventListener('change',()=>{saveCfg();applyEars()});
 async function sendTyped(){const v=$('say').value.trim();if(!v||busy)return;$('say').value='';$('panel').classList.remove('on');if(!started){greeted=true;await startChitti()}ask(v)}
 $('sayb').onclick=sendTyped;$('say').addEventListener('keydown',e=>{if(e.key==='Enter')sendTyped()});
 ['key','model','lang','flip','usecam','track','rev','ears'].forEach(id=>$(id).addEventListener('change',saveCfg));
+$('lang').addEventListener('change',()=>{pickVoice();if(rec){rec.lang=cfg.lang;stopRec()}caption('Language changed. Say "Hey Chitti" in your language.',5000)});
 $('close').onclick=()=>{saveCfg();$('panel').classList.remove('on')};
 $('talk').onclick=()=>{saveCfg();$('panel').classList.remove('on');if(!started)$('start').click();else wake()};
 cv.addEventListener('click',()=>$('panel').classList.toggle('on'));
