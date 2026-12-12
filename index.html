@@ -15,7 +15,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 #panel.on{display:block}
 #panel h2{margin:0 0 4px;font-size:20px}
 label{display:block;font-size:13px;margin:12px 0 4px;opacity:.8}
-input,select{width:100%;box-sizing:border-box;font-size:16px;padding:10px;border-radius:8px;border:1px solid #2a4a5e;background:#06101a;color:#e8f7ff}
+input,select,textarea{font-family:inherit;width:100%;box-sizing:border-box;font-size:16px;padding:10px;border-radius:8px;border:1px solid #2a4a5e;background:#06101a;color:#e8f7ff}
 .chk{display:flex;align-items:center;gap:8px}.chk input{width:auto}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 button{font-size:15px;padding:10px 14px;border-radius:10px;border:0;background:#1b3b50;color:#e8f7ff;min-height:44px}
@@ -48,6 +48,15 @@ input[type=range]{padding:0;height:36px}
   </datalist>
   <div class="row"><button id="gtest">Test Gemini</button></div>
   <div id="gstat" class="small"></div>
+  <label for="brain">Chitti's brain</label>
+  <select id="brain">
+    <option value="mix">Built-in replies first, then Gemini</option>
+    <option value="local">Built-in replies only (no Gemini needed)</option>
+    <option value="gemini">Gemini only</option>
+  </select>
+  <label for="myrep">My own replies, one per line: what you say =&gt; what Chitti says</label>
+  <textarea id="myrep" rows="4" placeholder="good night =&gt; Good night! Sweet dreams.&#10;kaise ho =&gt; Main bilkul theek hoon!&#10;what is your favourite food =&gt; [love] I love electricity!"></textarea>
+  <div class="small">Works in any language. Start an answer with [happy], [sad], [love]… to choose the eyes, or end it with {move:forward} to drive.</div>
   <label for="lang">Speech language</label>
   <select id="lang">
     <option value="en-IN">English (India)</option><option value="en-US">English (US)</option>
@@ -101,13 +110,13 @@ input[type=range]{padding:0;height:36px}
 {
 // ---------- settings ----------
 const $=id=>document.getElementById(id);
-let cfg={key:'',model:'gemini-3.5-flash-lite',lang:'en-IN',flip:false,usecam:true,track:true,rev:false,strict:0.45,ears:'phone',nowake:true};
+let cfg={key:'',model:'gemini-3.5-flash-lite',lang:'en-IN',flip:false,usecam:true,track:true,rev:false,strict:0.45,ears:'phone',nowake:true,brain:'mix',myrep:''};
 const IOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 if(IOS)cfg.ears='gemini';   // Safari's own speech recognition is unreliable
 try{Object.assign(cfg,JSON.parse(localStorage.getItem('chitti')||'{}'))}catch(e){}
 if(cfg.mv!==2){cfg.model='gemini-3.5-flash-lite';cfg.mv=2}  // switch old setups to the fast model once
-$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;$('track').checked=cfg.track;$('rev').checked=cfg.rev;$('strict').value=cfg.strict;$('ears').value=cfg.ears;$('nowake').checked=cfg.nowake;$('strictv').textContent=(+cfg.strict).toFixed(2);
-function saveCfg(){cfg={key:$('key').value.replace(/["'\s]/g,''),strict:+$('strict').value,mv:2,model:$('model').value.trim()||'gemini-3.5-flash-lite',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked,track:$('track').checked,rev:$('rev').checked,ears:$('ears').value,nowake:$('nowake').checked};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
+$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;$('track').checked=cfg.track;$('rev').checked=cfg.rev;$('strict').value=cfg.strict;$('ears').value=cfg.ears;$('nowake').checked=cfg.nowake;$('brain').value=cfg.brain;$('myrep').value=cfg.myrep;$('strictv').textContent=(+cfg.strict).toFixed(2);
+function saveCfg(){cfg={key:$('key').value.replace(/["'\s]/g,''),strict:+$('strict').value,mv:2,model:$('model').value.trim()||'gemini-3.5-flash-lite',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked,track:$('track').checked,rev:$('rev').checked,ears:$('ears').value,nowake:$('nowake').checked,brain:$('brain').value,myrep:$('myrep').value};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
 
 // ---------- emotions ----------
 const EMO={
@@ -410,6 +419,62 @@ $('gtest').onclick=async()=>{
 };
 // removes [emotion] and {move:x} tags, including a half-received tag at the end
 const cleanText=t=>t.replace(/\[\w+\]/g,'').replace(/\{\w+:\w+\}/g,'').replace(/[\[{][^\]}]*$/,'').replace(/[*#_`]/g,'').replace(/^\s+/,'');
+// ---------- built-in brain: instant answers for everyday talk, no internet needed ----------
+const normTxt=t=>(t||'').toLowerCase().replace(/[.,!?؟।"“”]/g,'').replace(/\s+/g,' ').trim();
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+const JOKES=['Why did the robot go on holiday? Because it needed to recharge its batteries!',
+  'What do you call a robot that always takes the longest route? R2 detour!',
+  'Why was the computer cold? It left its Windows open!',
+  'How do robots eat salsa? With micro chips!'];
+const BUILTIN=[
+  [/how (are|r) (you|u)|how do you do|how is it going|whats up|what's up|sukhamano|sugamano|kaise ho|eppadi irukk/,()=>pick(['[happy] I am doing great, thank you! How are you?','[happy] I feel fantastic today. And you?'])],
+  [/^(hi|hello|hey|hai|helo|hii+|namaste|namaskar|namaskaram|vanakkam|salam|assalamualaikum|marhaba)\b/,()=>pick(['[happy] Hello{n}! How can I help you?','[happy] Hi{n}! Nice to see you.','[happy] Hey{n}! What shall we do today?'])],
+  [/^(i am|i'm|im|me) (fine|good|ok|okay|great|happy|well)|^(fine|good|great)\b/,()=>'[happy] That is wonderful to hear!'],
+  [/^(i am|i'm|im) (sad|tired|sick|bored|not well|upset)/,()=>'[sad] Oh no, I am sorry. I am here with you. Do you want to hear a joke?'],
+  [/what('?s| is) your name|who are you|your name/,()=>'[happy] I am Chitti, your robot friend.'],
+  [/who (made|created|built|designed) you|who is your (owner|creator|boss)/,()=>'[love] My owner built me with an Android phone and an ESP32 board.'],
+  [/who am i|do you know me|what('?s| is) my name/,()=>curPerson?`[happy] Of course! You are ${curPerson}.`:'[confused] I do not know you yet. Tap my eyes and teach me your face.'],
+  [/what('?s| is) the time|what time|time now|current time/,()=>`[happy] It is ${new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}.`],
+  [/what('?s| is) (the )?(date|day)|which day|today('?s)? date/,()=>`[happy] Today is ${new Date().toLocaleDateString([], {weekday:'long',day:'numeric',month:'long'})}.`],
+  [/thank|thanks|thx|shukriya|dhanyavad|nanni|nandri/,()=>pick(['[happy] You are welcome!','[love] Anytime, my friend!'])],
+  [/good morning/,()=>'[happy] Good morning{n}! Have a lovely day.'],
+  [/good afternoon/,()=>'[happy] Good afternoon{n}!'],
+  [/good evening/,()=>'[happy] Good evening{n}! How was your day?'],
+  [/good night|go to sleep|sleep now/,()=>'[sleepy] Good night{n}. Sweet dreams!'],
+  [/\b(bye|goodbye|see you|tata)\b/,()=>'[sad] Bye bye{n}! See you soon.'],
+  [/i love you|love you/,()=>'[love] I love you too!'],
+  [/you are (good|nice|cute|smart|great|awesome|clever)|good (boy|robot|job)|well done/,()=>'[love] Thank you! You are very kind.'],
+  [/you are (bad|stupid|dumb|useless)|i hate you/,()=>'[sad] Oh, that makes me sad. I will try to do better.'],
+  [/joke|make me laugh|something funny/,()=>'[happy] '+pick(JOKES)],
+  [/how old|your age/,()=>'[thinking] I was born very recently, so I am still a baby robot!'],
+  [/what can you do|your powers|help me/,()=>'[happy] I can talk with you, recognise faces, remember names, show feelings, and move around.'],
+  [/are you there|wake up|you awake/,()=>'[surprised] Yes, I am here and wide awake!'],
+  [/(go|move|walk|come) (forward|ahead|front)|come here|come to me/,()=>'[happy] Moving forward! {move:forward}'],
+  [/(go|move) (back|backward)|step back/,()=>'[happy] Going back! {move:back}'],
+  [/turn left|go left|move left/,()=>'[happy] Turning left! {move:left}'],
+  [/turn right|go right|move right/,()=>'[happy] Turning right! {move:right}'],
+  [/\b(stop|wait|halt)\b/,()=>'[neutral] Okay, stopping. {move:stop}'],
+  [/look left/,()=>'[happy] Looking left. {head:left}'],
+  [/look right/,()=>'[happy] Looking right. {head:right}'],
+  [/look (at me|straight|center|front)/,()=>'[happy] I am looking at you. {head:center}'],
+  [/\bdance\b/,()=>'[happy] Watch my moves! {move:left}'],
+  [/be happy|smile/,()=>'[happy] Yay! I am so happy!'],
+  [/be (angry|mad)/,()=>'[angry] Grrr! I am angry now!'],
+  [/be sad|cry/,()=>'[sad] Boo hoo, I feel sad.'],
+  [/surprise/,()=>'[surprised] Wow! What a surprise!'],
+];
+function myReplies(){
+  return (cfg.myrep||'').split('\n').map(l=>{const m=l.match(/^(.*?)\s*(=>|=)\s*(.+)$/);return m?[normTxt(m[1]),m[3].trim()]:null}).filter(x=>x&&x[0].length>=2);
+}
+function localReply(q){
+  const t=normTxt(q);if(!t)return null;
+  // your own replies first (longest match wins), then the built-in ones
+  const mine=myReplies().filter(([w])=>t===w||t.includes(w)).sort((a,b)=>b[0].length-a[0].length)[0];
+  let r=mine?(/^\s*\[/.test(mine[1])?mine[1]:'[happy] '+mine[1]):null;
+  if(!r)for(const [re,fn] of BUILTIN)if(re.test(t)){r=fn();break}
+  return r?r.replace(/\{n\}/g,curPerson?' '+curPerson:''):null;
+}
+
 // q = typed/recognised text, or audio = a recorded clip (Gemini listening mode)
 async function ask(q,audio){
   busy=true;clearTimeout(awakeTimer);stopRec();
@@ -435,9 +500,17 @@ async function ask(q,audio){
     while((m=re.exec(rest)))last=m.index+m[0].length;
     if(last>0){sayChunk(rest.slice(0,last));spoken+=last}   // speak each finished sentence right away
   };
-  const msg=audio||{role:'user',parts:[{text:q+seenText()}]};
-  try{await gemini(msg,onText)}
-  catch(e){if(!full){setEmotion('sad');caption(e.message,9000);sayChunk(e.message)}}
+  if(q)q=strip(q)||q;
+  const local=q&&cfg.brain!=='gemini'?localReply(q):null;
+  if(local){onText(local);dbg('built-in reply')}
+  else if(q&&cfg.brain==='local'){onText("[confused] Sorry, I don't know that yet. You can teach me in my settings, under My own replies.")}
+  else{
+    const msg=audio||{role:'user',parts:[{text:q+seenText()}]};
+    try{await gemini(msg,onText)}
+    catch(e){if(!full){setEmotion('sad');dbg('Gemini: '+e.message);
+      const t="My internet brain is not answering right now. Ask me simple things, like how are you, or what time is it.";
+      caption(t,9000);sayChunk(t)}}
+  }
   if(audio&&(ignored||!full)){busy=false;dbg('(not for Chitti)');return}
   if(full){
     const body=full.slice(Math.max(0,bodyAt)),clean=cleanText(body);
@@ -727,7 +800,7 @@ $('micr').onclick=async()=>{saveCfg();getAC();if(!started){startChitti();return}
 $('ears').addEventListener('change',()=>{saveCfg();applyEars()});
 async function sendTyped(){const v=$('say').value.trim();if(!v||busy)return;$('say').value='';$('panel').classList.remove('on');if(!started){greeted=true;await startChitti()}ask(v)}
 $('sayb').onclick=sendTyped;$('say').addEventListener('keydown',e=>{if(e.key==='Enter')sendTyped()});
-['key','model','lang','flip','usecam','track','rev','ears','nowake'].forEach(id=>$(id).addEventListener('change',saveCfg));
+['key','model','lang','flip','usecam','track','rev','ears','nowake','brain','myrep'].forEach(id=>$(id).addEventListener('change',saveCfg));
 $('lang').addEventListener('change',()=>{dbg(pickVoice());if(rec){rec.lang=cfg.lang;stopRec()}caption('Language changed. Say "Hey Chitti" in your language.',5000)});
 $('close').onclick=()=>{saveCfg();$('panel').classList.remove('on')};
 $('talk').onclick=()=>{saveCfg();$('panel').classList.remove('on');if(!started)$('start').click();else wake()};
