@@ -56,6 +56,7 @@ input[type=range]{padding:0;height:36px}
     <option value="kn-IN">Kannada</option><option value="bn-IN">Bengali</option><option value="mr-IN">Marathi</option>
     <option value="gu-IN">Gujarati</option><option value="ur-PK">Urdu</option><option value="ar-AE">Arabic</option>
   </select>
+  <div class="row"><button id="vtest">Test voice</button></div>
   <label for="ears">Listening mode</label>
   <select id="ears">
     <option value="phone">Phone speech recognition (fastest)</option>
@@ -209,25 +210,42 @@ function chirp(up=true){try{getAC();const o=ac.createOscillator(),g=ac.createGai
 
 // ---------- speech out ----------
 let voice=null;
-function pickVoice(){const v=speechSynthesis.getVoices();voice=v.find(x=>x.lang===cfg.lang)||v.find(x=>x.lang.startsWith(cfg.lang.slice(0,2)))||null}
+const LANG_NAME={en:'English',hi:'Hindi',ml:'Malayalam',ta:'Tamil',te:'Telugu',kn:'Kannada',bn:'Bengali',mr:'Marathi',gu:'Gujarati',ur:'Urdu',ar:'Arabic'};
+function pickVoice(){
+  const v=speechSynthesis.getVoices(),l=cfg.lang.slice(0,2);
+  voice=v.find(x=>x.lang.replace('_','-')===cfg.lang)||v.find(x=>x.lang.slice(0,2)===l)||null;
+  return v.length?(voice?'voice: '+voice.name:'no '+(LANG_NAME[l]||cfg.lang)+' voice on this phone'):'voices still loading';
+}
 speechSynthesis.onvoiceschanged=pickVoice;
-// Android Chrome sometimes never fires "end" for speech, which used to leave Chitti stuck
-// in talking mode (deaf to "Hey Chitti"). Every sentence now has a safety timer.
+// Sentences are spoken one at a time from our own queue. If Android's speech engine
+// jams on one sentence, it is cancelled after a few seconds and the next one still plays.
 let ttsPending=0;const ttsWaiters=[];
-let holdUntil=0,ttsGate=0,ttsQ=[],ttsFlushT=null;
-function ttsFlush(){ttsFlushT=null;while(ttsQ.length)speechSynthesis.speak(ttsQ.shift());if(speechSynthesis.paused)speechSynthesis.resume()}
+let holdUntil=0,ttsGate=0,ttsQ=[],ttsCur=false,ttsWaitT=null;
 function ttsDone(){ttsPending=Math.max(0,ttsPending-1);if(!ttsPending){speaking=false;holdUntil=performance.now()+700;ttsWaiters.splice(0).forEach(r=>r());setTimeout(startRecLoop,250);setTimeout(resumeEars,300)}}
+function voiceProblem(err){
+  const l=LANG_NAME[cfg.lang.slice(0,2)]||cfg.lang;
+  dbg('voice error: '+err);
+  if(/language|voice|synthesis-unavailable/.test(err))caption(`This phone has no ${l} voice. Install it: Settings → Text-to-speech → Speech Services by Google → Install voice data → ${l}.`,15000);
+}
+function ttsPump(){
+  if(ttsCur||!ttsQ.length)return;
+  const d=ttsGate-performance.now();
+  if(d>0){if(!ttsWaitT)ttsWaitT=setTimeout(()=>{ttsWaitT=null;ttsPump()},d);return}
+  const text=ttsQ.shift();ttsCur=true;
+  const u=new SpeechSynthesisUtterance(text);u.lang=cfg.lang;if(voice)u.voice=voice;u.pitch=1.35;u.rate=1.05;
+  let fin=false,began=false;
+  const end=stuck=>{if(fin)return;fin=true;clearTimeout(guard);if(stuck){try{speechSynthesis.cancel()}catch(e){}dbg('voice did not start – check media volume / voice for this language')}ttsCur=false;ttsDone();ttsPump()};
+  let guard=setTimeout(()=>end(!began),4000+text.length*20);
+  u.onstart=()=>{began=true;clearTimeout(guard);guard=setTimeout(()=>end(false),2500+text.length*110)};
+  u.onend=()=>end(false);
+  u.onerror=e=>{if(e.error&&e.error!=='interrupted'&&e.error!=='canceled')voiceProblem(e.error);end(false)};
+  speechSynthesis.speak(u);
+  if(speechSynthesis.paused)speechSynthesis.resume();
+}
 function sayChunk(text){
   text=(text||'').trim();if(!text)return;
   if(!ttsPending){speaking=true;stopRec();if(pauseEars())ttsGate=performance.now()+350}   // free the mic so Android plays through the speaker
-  ttsPending++;
-  const u=new SpeechSynthesisUtterance(text);u.lang=cfg.lang;if(voice)u.voice=voice;u.pitch=1.35;u.rate=1.05;
-  let fin=false,guard=setTimeout(end,5000+text.length*90);
-  function end(){if(fin)return;fin=true;clearTimeout(guard);ttsDone()}
-  u.onstart=()=>{clearTimeout(guard);guard=setTimeout(end,2500+text.length*110)};
-  u.onend=end;u.onerror=end;
-  ttsQ.push(u);   // queue keeps sentences in order while the mic is closing
-  if(!ttsFlushT){const d=ttsGate-performance.now();if(d>0)ttsFlushT=setTimeout(ttsFlush,d);else ttsFlush()}
+  ttsPending++;ttsQ.push(text);ttsPump();
 }
 const ttsIdle=()=>ttsPending?new Promise(r=>ttsWaiters.push(r)):Promise.resolve();
 function speak(text){sayChunk(text);return ttsIdle()}
@@ -650,7 +668,7 @@ async function askMic(){
 async function startChitti(){
   saveCfg();pickVoice();
   getAC();   // iPhone: sound must be switched on directly inside the tap
-  if(!greeted){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}
+  if(IOS&&!greeted){const u=new SpeechSynthesisUtterance('.');u.volume=0;speechSynthesis.speak(u)}
   $('panel').classList.remove('on');
   try{await document.documentElement.requestFullscreen()}catch(e){}
   keepScreenOn();chirp(true);
@@ -668,6 +686,8 @@ async function startChitti(){
 }
 $('start').onclick=startChitti;
 $('ble').onclick=connectBLE;
+const HELLO={en:'Hello, I am Chitti.',hi:'नमस्ते, मैं चिट्टी हूँ।',ml:'നമസ്കാരം, ഞാൻ ചിട്ടി ആണ്.',ta:'வணக்கம், நான் சிட்டி.',te:'నమస్తే, నేను చిట్టి.',kn:'ನಮಸ್ಕಾರ, ನಾನು ಚಿಟ್ಟಿ.',bn:'নমস্কার, আমি চিট্টি।',mr:'नमस्कार, मी चिट्टी.',gu:'નમસ્તે, હું ચિટ્ટી છું.',ur:'سلام، میں چٹی ہوں۔',ar:'مرحبا، أنا تشيتي.'};
+$('vtest').onclick=()=>{saveCfg();getAC();const info=pickVoice();caption(info,8000);dbg(info);speak(HELLO[cfg.lang.slice(0,2)]||HELLO.en)};
 $('micr').onclick=async()=>{saveCfg();getAC();if(!started){startChitti();return}
   status('mic','restarting…');const ok=await askMic();if(!ok)return;
   stopGeminiEars();stopRec();recRunning=false;setTimeout(applyEars,400);$('panel').classList.remove('on')};
@@ -675,7 +695,7 @@ $('ears').addEventListener('change',()=>{saveCfg();applyEars()});
 async function sendTyped(){const v=$('say').value.trim();if(!v||busy)return;$('say').value='';$('panel').classList.remove('on');if(!started){greeted=true;await startChitti()}ask(v)}
 $('sayb').onclick=sendTyped;$('say').addEventListener('keydown',e=>{if(e.key==='Enter')sendTyped()});
 ['key','model','lang','flip','usecam','track','rev','ears','nowake'].forEach(id=>$(id).addEventListener('change',saveCfg));
-$('lang').addEventListener('change',()=>{pickVoice();if(rec){rec.lang=cfg.lang;stopRec()}caption('Language changed. Say "Hey Chitti" in your language.',5000)});
+$('lang').addEventListener('change',()=>{dbg(pickVoice());if(rec){rec.lang=cfg.lang;stopRec()}caption('Language changed. Say "Hey Chitti" in your language.',5000)});
 $('close').onclick=()=>{saveCfg();$('panel').classList.remove('on')};
 $('talk').onclick=()=>{saveCfg();$('panel').classList.remove('on');if(!started)$('start').click();else wake()};
 cv.addEventListener('click',()=>$('panel').classList.toggle('on'));
