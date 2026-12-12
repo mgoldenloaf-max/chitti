@@ -91,6 +91,11 @@ input[type=range]{padding:0;height:36px}
   <label for="strict">Face match strictness: <span id="strictv">0.45</span> (lower = stricter, fewer wrong names)</label>
   <input id="strict" type="range" min="0.35" max="0.6" step="0.01" value="0.45">
 
+  <label>Share faces and replies with another phone</label>
+  <div class="row"><button id="exp">Export Chitti data</button><button id="imp">Import Chitti data</button></div>
+  <input id="impf" type="file" accept=".json,application/json" style="display:none">
+  <div class="small">Export makes a small file with all saved faces and your own replies (not your Gemini key). Send it to the other phone by WhatsApp or email, open Chitti there and tap Import. Faces and replies from both phones are combined.</div>
+
   <label>Drive (press and hold)</label>
   <div class="pad" id="pad">
     <span></span><button data-d="1,1">▲</button><span></span>
@@ -758,6 +763,39 @@ $('enroll').onclick=async()=>{
   }catch(e){caption(e.message)}
   finally{enrolling=false;$('enroll').disabled=false;$('enroll').textContent='Remember face'}
 };
+
+// ---------- share faces + replies between phones ----------
+function exportData(){
+  const file=new File([JSON.stringify({app:'chitti',v:1,people,myrep:cfg.myrep||''})],'chitti-data.json',{type:'application/json'});
+  const download=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000)};
+  if(navigator.canShare&&navigator.canShare({files:[file]}))navigator.share({files:[file],title:'Chitti data'}).catch(e=>{if(e.name!=='AbortError')download()});
+  else download();
+  caption(`Exported ${people.length} faces and ${myReplies().length} replies`,6000);
+}
+async function importData(f){
+  try{
+    const d=JSON.parse(await f.text());if(!d||d.app!=='chitti')throw new Error('this is not a Chitti file');
+    let nf=0;
+    (d.people||[]).forEach(p=>{
+      if(!p||!p.name||!Array.isArray(p.d))return;
+      const samples=p.d.filter(x=>Array.isArray(x)&&x.length===128&&x.every(n=>typeof n==='number'));if(!samples.length)return;
+      const name=String(p.name).slice(0,40),ex=people.find(x=>x.name.toLowerCase()===name.toLowerCase());
+      if(!ex)people.push({name,v:p.v===2?2:1,d:samples});
+      else if(ex.v===2&&p.v===2)ex.d=ex.d.concat(samples).slice(-24);
+      else if(p.v===2){ex.d=samples;ex.v=2}
+      nf++;
+    });
+    savePeople();renderPeople();
+    const have=new Set((cfg.myrep||'').split('\n').map(x=>x.trim()).filter(Boolean));
+    const add=String(d.myrep||'').split('\n').map(x=>x.trim()).filter(x=>x&&!have.has(x));
+    if(add.length){$('myrep').value=((cfg.myrep||'').trim()+'\n'+add.join('\n')).trim();saveCfg()}
+    if(people.length&&started&&cfg.usecam)loadFaceApi().catch(()=>{});
+    caption(`Imported ${nf} faces and ${add.length} new replies`,8000);
+  }catch(e){caption('Could not import: '+e.message,8000)}
+}
+$('exp').onclick=exportData;
+$('imp').onclick=()=>$('impf').click();
+$('impf').onchange=e=>{const f=e.target.files[0];if(f)importData(f);e.target.value=''};
 
 // ---------- start / UI ----------
 let wakeLock=null;
