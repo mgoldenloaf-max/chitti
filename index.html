@@ -25,6 +25,7 @@ button.main{background:#22c7f0;color:#001018;font-weight:700}
 .pad{display:grid;grid-template-columns:repeat(3,64px);gap:8px;margin-top:8px;touch-action:none}.pad button{font-size:22px;height:56px}
 .person{background:#16303f}
 input[type=range]{padding:0;height:36px}
+#dbg{position:fixed;top:calc(max(10px,env(safe-area-inset-top)) + 18px);left:14px;font-size:11px;opacity:.5;pointer-events:none;max-width:70%}
 #vid{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
 </style>
 </head>
@@ -33,6 +34,7 @@ input[type=range]{padding:0;height:36px}
 <video id="vid" playsinline muted></video>
 <div id="st">Chitti offline</div>
 <div id="cap"></div>
+<div id="dbg"></div>
 
 <div id="panel" class="on">
   <h2>Chitti setup</h2>
@@ -51,6 +53,11 @@ input[type=range]{padding:0;height:36px}
     <option value="en-IN">English (India)</option><option value="en-US">English (US)</option>
     <option value="en-GB">English (UK)</option><option value="hi-IN">Hindi</option>
     <option value="ta-IN">Tamil</option><option value="ml-IN">Malayalam</option><option value="ar-AE">Arabic</option>
+  </select>
+  <label for="ears">Listening mode</label>
+  <select id="ears">
+    <option value="phone">Phone speech recognition (fastest)</option>
+    <option value="gemini">Gemini listens (works on every phone)</option>
   </select>
   <label class="chk"><input id="flip" type="checkbox"> Flip left/right eye tracking</label>
   <label class="chk"><input id="usecam" type="checkbox" checked> Use camera for face tracking</label>
@@ -90,11 +97,11 @@ input[type=range]{padding:0;height:36px}
 {
 // ---------- settings ----------
 const $=id=>document.getElementById(id);
-let cfg={key:'',model:'gemini-3.5-flash-lite',lang:'en-IN',flip:false,usecam:true,track:true,rev:false,strict:0.45};
+let cfg={key:'',model:'gemini-3.5-flash-lite',lang:'en-IN',flip:false,usecam:true,track:true,rev:false,strict:0.45,ears:'phone'};
 try{Object.assign(cfg,JSON.parse(localStorage.getItem('chitti')||'{}'))}catch(e){}
 if(cfg.mv!==2){cfg.model='gemini-3.5-flash-lite';cfg.mv=2}  // switch old setups to the fast model once
-$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;$('track').checked=cfg.track;$('rev').checked=cfg.rev;$('strict').value=cfg.strict;$('strictv').textContent=(+cfg.strict).toFixed(2);
-function saveCfg(){cfg={key:$('key').value.replace(/["'\s]/g,''),strict:+$('strict').value,mv:2,model:$('model').value.trim()||'gemini-3.5-flash-lite',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked,track:$('track').checked,rev:$('rev').checked};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
+$('key').value=cfg.key;$('model').value=cfg.model;$('lang').value=cfg.lang;$('flip').checked=cfg.flip;$('usecam').checked=cfg.usecam;$('track').checked=cfg.track;$('rev').checked=cfg.rev;$('strict').value=cfg.strict;$('ears').value=cfg.ears;$('strictv').textContent=(+cfg.strict).toFixed(2);
+function saveCfg(){cfg={key:$('key').value.replace(/["'\s]/g,''),strict:+$('strict').value,mv:2,model:$('model').value.trim()||'gemini-3.5-flash-lite',lang:$('lang').value,flip:$('flip').checked,usecam:$('usecam').checked,track:$('track').checked,rev:$('rev').checked,ears:$('ears').value};try{localStorage.setItem('chitti',JSON.stringify(cfg))}catch(e){}}
 
 // ---------- emotions ----------
 const EMO={
@@ -184,6 +191,7 @@ setInterval(()=>{if(performance.now()-lastFace>1500){lookT.x=Math.random()<.4?0:
 const st={mic:'off',face:'off',esp:'off'};
 function status(k,v){if(k)st[k]=v;$('st').textContent=`mic ${st.mic} · face ${st.face} · ESP32 ${st.esp}`}
 let capTimer;
+function dbg(t){$('dbg').textContent=t}
 function caption(txt,ms=6000){const c=$('cap');c.textContent=txt;c.style.opacity=1;clearTimeout(capTimer);capTimer=setTimeout(()=>c.style.opacity=0,ms)}
 
 // ---------- sound ----------
@@ -200,7 +208,8 @@ speechSynthesis.onvoiceschanged=pickVoice;
 // Android Chrome sometimes never fires "end" for speech, which used to leave Chitti stuck
 // in talking mode (deaf to "Hey Chitti"). Every sentence now has a safety timer.
 let ttsPending=0;const ttsWaiters=[];
-function ttsDone(){ttsPending=Math.max(0,ttsPending-1);if(!ttsPending){speaking=false;ttsWaiters.splice(0).forEach(r=>r());setTimeout(startRecLoop,250)}}
+let holdUntil=0;
+function ttsDone(){ttsPending=Math.max(0,ttsPending-1);if(!ttsPending){speaking=false;holdUntil=performance.now()+700;ttsWaiters.splice(0).forEach(r=>r());setTimeout(startRecLoop,250)}}
 function sayChunk(text){
   text=(text||'').trim();if(!text)return;
   if(!ttsPending){speaking=true;stopRec()}
@@ -222,7 +231,7 @@ const WAKE_SRC='(chit+h?[iey]+|cheet[iy]+|chett[iy]+|chiti|cheeti|(?:hey|hi|ok)\
 const WAKE=new RegExp(WAKE_SRC,'i'),WAKE_STRIP=new RegExp('^.*?'+WAKE_SRC+'[\\s,.!?]{0,9}','i');
 const ANDROID=/Android/i.test(navigator.userAgent);
 let rec=null,recWanted=false,recRunning=false,awake=false,awakeTimer=null,busy=false;
-function tryStart(){if(!rec||recRunning||speaking)return;try{rec.start();if(st.mic==='off')status('mic','starting…')}catch(e){if(e.name!=='InvalidStateError')status('mic','error: '+e.message)}}
+function tryStart(){if(cfg.ears==='gemini'||!rec||recRunning||speaking)return;try{rec.start();if(st.mic==='off')status('mic','starting…')}catch(e){if(e.name!=='InvalidStateError')status('mic','error: '+e.message)}}
 function startRecLoop(){recWanted=true;tryStart()}
 function stopRec(){try{rec&&rec.abort()}catch(e){}}
 function initRec(){
@@ -231,16 +240,16 @@ function initRec(){
   rec.interimResults=true;rec.lang=cfg.lang;
   rec.onstart=()=>{recRunning=true;status('mic',awake?'listening':'waiting for "Hey Chitti"')};
   rec.onend=()=>{recRunning=false;if(recWanted&&!speaking)setTimeout(tryStart,300)};
-  rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){recWanted=false;micBlocked()}else if(e.error!=='no-speech'&&e.error!=='aborted')status('mic','error: '+e.error)};
+  rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){recWanted=false;micBlocked()}else if(e.error!=='aborted')dbg('phone mic error: '+e.error+(e.error==='no-speech'?' (heard nothing)':''))};
   // watchdog: if listening silently stopped, start it again
   setInterval(()=>{if(recWanted&&!busy)tryStart()},3000);
   rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];heard(r[0].transcript.trim(),r.isFinal)}};
 }
 function strip(t){return WAKE.test(t)?t.replace(WAKE_STRIP,'').trim():t}
 function heard(txt,final){
+  dbg('heard: "'+txt.slice(-40)+'"'+(final?'':' …'));
   if(busy||speaking)return;
   if(!awake){
-    if(final)status('mic','heard: "'+txt.slice(-40)+'"');
     if(!WAKE.test(txt))return;
     wake();
     if(!final)return;
@@ -319,13 +328,12 @@ async function geminiTry(contents,onStep,onText){
   throw last;
 }
 let lastGemErr='';
-async function gemini(q,onText){
+const seenText=()=>faceVisible()?(curPerson?` (you can see ${curPerson} in front of you)`:' (you can see a person you do not know yet)'):'';
+function remember(u,m){hist.push({role:'user',parts:[{text:u}]},{role:'model',parts:[{text:m}]});while(hist.length>10)hist.splice(0,2)}
+async function gemini(userMsg,onText){
   if(!cfg.key){const t='[sad] I need a Gemini API key. Tap my eyes, paste it in the setup, and press Test Gemini.';onText&&onText(t);return t}
-  const seen=faceVisible()?(curPerson?` (you can see ${curPerson} in front of you)`:' (you can see a person you do not know yet)'):'';
-  hist.push({role:'user',parts:[{text:q+seen}]});
-  while(hist.length>10)hist.shift();
-  try{const {t}=await geminiTry(hist,null,onText);hist.push({role:'model',parts:[{text:t}]});return t}
-  catch(e){hist.pop();lastGemErr=e.message;$('gstat').textContent='Last error: '+e.message;throw e}
+  try{const {t}=await geminiTry([...hist,userMsg],null,onText);return t}
+  catch(e){lastGemErr=e.message;$('gstat').textContent='Last error: '+e.message;throw e}
 }
 $('gtest').onclick=async()=>{
   saveCfg();const g=$('gstat');
@@ -338,31 +346,101 @@ $('gtest').onclick=async()=>{
 };
 // removes [emotion] and {move:x} tags, including a half-received tag at the end
 const cleanText=t=>t.replace(/\[\w+\]/g,'').replace(/\{\w+:\w+\}/g,'').replace(/[\[{][^\]}]*$/,'').replace(/[*#_`]/g,'').replace(/^\s+/,'');
-async function ask(q){
+// q = typed/recognised text, or audio = a recorded clip (Gemini listening mode)
+async function ask(q,audio){
   busy=true;clearTimeout(awakeTimer);stopRec();
-  caption('You: '+q);setEmotion('thinking');
-  let full='',spoken=0,emoDone=false;
-  const onText=f=>{
-    full=f;
+  if(q){caption('You: '+q);setEmotion('thinking')}
+  let full='',spoken=0,emoDone=false,ignored=false,you=q||'',bodyAt=audio?-1:0;
+  const onText=raw=>{
+    full=raw;
+    if(audio){
+      if(/^\s*\[?\s*ignore/i.test(raw)){ignored=true;return}
+      if(bodyAt<0){
+        if(/^\s*YOU\s*:/i.test(raw)){const nl=raw.indexOf('\n');if(nl<0)return;you=raw.slice(0,nl).replace(/^\s*YOU\s*:\s{0,9}/i,'').trim();bodyAt=nl+1}
+        else if(raw.trim().length<6)return;else bodyAt=0;
+        if(!awake){awake=true;chirp(true);send('W:1')}
+        if(you){caption('You: '+you,4000);dbg('heard: "'+you.slice(-40)+'"')}
+      }
+    }
+    const f=raw.slice(bodyAt);
     if(!emoDone){const m=f.match(/^\s*\[(\w+)\]/);
       if(m){const e=m[1].toLowerCase();setEmotion(EMO[e]?e:'neutral');emoDone=true}
-      else if(!/^\s*\[/.test(f)||f.length>15){setEmotion('neutral');emoDone=true}}
-    const clean=cleanText(f);caption(clean,15000);
+      else if(!/^\s*\[/.test(f)||f.length>15){if(f.trim())setEmotion('neutral');emoDone=!!f.trim()}}
+    const clean=cleanText(f);if(clean)caption(clean,15000);
     const rest=clean.slice(spoken),re=/[.!?।]+["')]?(\s|$)/g;let m,last=-1;
     while((m=re.exec(rest)))last=m.index+m[0].length;
     if(last>0){sayChunk(rest.slice(0,last));spoken+=last}   // speak each finished sentence right away
   };
-  try{await gemini(q,onText)}
+  const msg=audio||{role:'user',parts:[{text:q+seenText()}]};
+  try{await gemini(msg,onText)}
   catch(e){if(!full){setEmotion('sad');caption(e.message,9000);sayChunk(e.message)}}
+  if(audio&&(ignored||!full)){busy=false;dbg('(not for Chitti)');return}
   if(full){
-    const clean=cleanText(full);if(clean.length>spoken)sayChunk(clean.slice(spoken));
-    const mv=(full.match(/\{move:(\w+)\}/i)||[])[1];if(mv)send('M:'+mv.toLowerCase());
-    const hd=((full.match(/\{head:(\w+)\}/i)||[])[1]||'').toLowerCase();
+    const body=full.slice(Math.max(0,bodyAt)),clean=cleanText(body);
+    if(clean.length>spoken)sayChunk(clean.slice(spoken));
+    remember(you||'(spoken)',body);
+    const mv=(body.match(/\{move:(\w+)\}/i)||[])[1];if(mv)send('M:'+mv.toLowerCase());
+    const hd=((body.match(/\{head:(\w+)\}/i)||[])[1]||'').toLowerCase();
     if(hd){pan=hd==='left'?(cfg.rev?140:40):hd==='right'?(cfg.rev?40:140):90;manualUntil=performance.now()+6000;sendHead(true)}
   }
   busy=false;
   await ttsIdle();
   if(awake){setEmotion(emoName,2500);keepAwake(8000)}
+}
+
+// ---------- Gemini listening mode (works even if the phone's speech recognition doesn't) ----------
+// records a short clip whenever someone talks, and lets Gemini decide if it was meant for Chitti
+const ge={on:false,ctx:null,proc:null,stream:null,rec:false,frames:[],pre:[],loudAt:0,startAt:0,floor:.01,rate:48000,level:0};
+async function startGeminiEars(){
+  if(ge.on)return;
+  try{ge.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
+  catch(e){micBlocked();return}
+  ge.ctx=new (window.AudioContext||window.webkitAudioContext)();ge.rate=ge.ctx.sampleRate;
+  const src=ge.ctx.createMediaStreamSource(ge.stream);ge.proc=ge.ctx.createScriptProcessor(4096,1,1);
+  const mute=ge.ctx.createGain();mute.gain.value=0;src.connect(ge.proc);ge.proc.connect(mute);mute.connect(ge.ctx.destination);
+  ge.proc.onaudioprocess=e=>earBlock(e.inputBuffer.getChannelData(0));
+  ge.on=true;status('mic','Gemini listening – say "Hey Chitti"');
+}
+function stopGeminiEars(){if(!ge.on)return;ge.on=false;try{ge.proc.disconnect();ge.stream.getTracks().forEach(t=>t.stop());ge.ctx.close()}catch(e){}}
+function earBlock(d){
+  const blk=new Float32Array(d);let s2=0;for(let i=0;i<blk.length;i++)s2+=blk[i]*blk[i];
+  const rms=Math.sqrt(s2/blk.length),now=performance.now(),loud=rms>Math.max(.02,ge.floor*3.5);
+  ge.level=rms;if(!ge.rec&&!loud)ge.floor=ge.floor*.97+rms*.03;
+  if(speaking||busy||now<holdUntil){ge.rec=false;ge.frames=[];ge.pre=[];return}
+  if(!ge.rec){
+    ge.pre.push(blk);if(ge.pre.length>4)ge.pre.shift();
+    if(loud){ge.rec=true;ge.frames=ge.pre.slice();ge.pre=[];ge.startAt=ge.loudAt=now;dbg('hearing…')}
+    return;
+  }
+  ge.frames.push(blk);if(loud)ge.loudAt=now;
+  if(now-ge.loudAt>900||now-ge.startAt>8000){
+    ge.rec=false;const fr=ge.frames;ge.frames=[];
+    if(fr.length*4096/ge.rate>.8)sendClip(fr);
+  }
+}
+setInterval(()=>{if(ge.on&&!ge.rec&&!busy&&!speaking)dbg('mic level '+'▮'.repeat(Math.min(12,Math.round(ge.level*300)))||'·')},700);
+function toWav(frames,rate){   // 16 kHz mono 16-bit WAV, base64
+  const total=frames.reduce((a,f)=>a+f.length,0),all=new Float32Array(total);let o=0;for(const f of frames){all.set(f,o);o+=f.length}
+  const ratio=rate/16000,n=Math.floor(total/ratio),buf=new ArrayBuffer(44+n*2),dv=new DataView(buf);
+  const w=(p,t)=>{for(let i=0;i<t.length;i++)dv.setUint8(p+i,t.charCodeAt(i))};
+  w(0,'RIFF');dv.setUint32(4,36+n*2,true);w(8,'WAVE');w(12,'fmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,1,true);
+  dv.setUint32(24,16000,true);dv.setUint32(28,32000,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);w(36,'data');dv.setUint32(40,n*2,true);
+  const pcm=new Int16Array(buf,44);for(let i=0;i<n;i++)pcm[i]=Math.max(-1,Math.min(1,all[Math.floor(i*ratio)]))*32767;
+  const u8=new Uint8Array(buf);let bin='';for(let i=0;i<u8.length;i+=0x8000)bin+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));
+  return btoa(bin);
+}
+function sendClip(frames){
+  if(!cfg.key){caption('Add your Gemini API key in settings first',6000);return}
+  dbg('sending what I heard to Gemini…');
+  const rule=awake?'Chitti is awake, so answer what the speaker said.'
+    :'Only answer if the speaker calls Chitti by name (for example "Hey Chitti"). If they do not call Chitti, or it is only noise or music, reply with exactly [ignore] and nothing else.';
+  ask(null,{role:'user',parts:[{inlineData:{mimeType:'audio/wav',data:toWav(frames,ge.rate)}},
+    {text:`This is sound from your microphone. ${rule} When you answer, first write one line "YOU: " followed by exactly what the speaker said, then on the next line give your spoken reply following your normal rules.${seenText()}`}]});
+}
+function applyEars(){
+  if(!started)return;
+  if(cfg.ears==='gemini'){recWanted=false;stopRec();startGeminiEars()}
+  else{stopGeminiEars();if(!rec)initRec();if(rec)rec.lang=cfg.lang;startRecLoop()}
 }
 
 // ---------- face tracking (MediaPipe) ----------
@@ -567,16 +645,17 @@ async function startChitti(){
   setEmotion('happy',1500);
   if(!greeted){greeted=true;await speak('Hello! I am Chitti.')}   // greet first, then listen
   caption('Say "Hey Chitti"',4000);
-  stopRec();setTimeout(startRecLoop,300);
+  stopRec();setTimeout(applyEars,300);
 }
 $('start').onclick=startChitti;
 $('ble').onclick=connectBLE;
 $('micr').onclick=async()=>{saveCfg();if(!started){startChitti();return}
   status('mic','restarting…');const ok=await askMic();if(!ok)return;
-  if(!rec)initRec();if(rec)rec.lang=cfg.lang;stopRec();recRunning=false;setTimeout(startRecLoop,400);$('panel').classList.remove('on')};
+  stopGeminiEars();stopRec();recRunning=false;setTimeout(applyEars,400);$('panel').classList.remove('on')};
+$('ears').addEventListener('change',()=>{saveCfg();applyEars()});
 async function sendTyped(){const v=$('say').value.trim();if(!v||busy)return;$('say').value='';$('panel').classList.remove('on');if(!started){greeted=true;await startChitti()}ask(v)}
 $('sayb').onclick=sendTyped;$('say').addEventListener('keydown',e=>{if(e.key==='Enter')sendTyped()});
-['key','model','lang','flip','usecam','track','rev'].forEach(id=>$(id).addEventListener('change',saveCfg));
+['key','model','lang','flip','usecam','track','rev','ears'].forEach(id=>$(id).addEventListener('change',saveCfg));
 $('close').onclick=()=>{saveCfg();$('panel').classList.remove('on')};
 $('talk').onclick=()=>{saveCfg();$('panel').classList.remove('on');if(!started)$('start').click();else wake()};
 cv.addEventListener('click',()=>$('panel').classList.toggle('on'));
