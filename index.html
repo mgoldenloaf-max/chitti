@@ -304,7 +304,7 @@ If you know the person's name, use it now and then.
 Reply in the same language the user speaks.`;
 const hist=[];
 const FALLBACK=['gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-3.6-flash','gemini-3.8-flash','gemini-2.5-flash'];
-const retryable=e=>[0,404,429,500,503].includes(e.status);
+const retryable=e=>[-1,0,404,429,500,503].includes(e.status);   // -1 = too slow: try another model
 const thinkLevel={};   // per model: 'minimal' -> 'low' -> 'none' if a model rejects the setting
 function friendly(status,j){
   const m=(j&&j.error&&j.error.message)||'',all=m+JSON.stringify((j&&j.error&&j.error.details)||'');
@@ -320,7 +320,7 @@ async function streamModel(model,contents,onText){
   const lvl=thinkLevel[model]||'minimal';
   const gc={temperature:.8,maxOutputTokens:800};
   if(lvl!=='none')gc.thinkingConfig={thinkingLevel:lvl};
-  const ctl=new AbortController();let tm=setTimeout(()=>ctl.abort(),20000);
+  const ctl=new AbortController();let tm=setTimeout(()=>ctl.abort(),12000);
   try{
     const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,{
       method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json','x-goog-api-key':cfg.key},
@@ -333,7 +333,7 @@ async function streamModel(model,contents,onText){
     const rd=r.body.getReader(),dec=new TextDecoder();let buf='',full='';
     for(;;){
       const {value,done}=await rd.read();if(done)break;
-      clearTimeout(tm);tm=setTimeout(()=>ctl.abort(),20000);
+      clearTimeout(tm);tm=setTimeout(()=>ctl.abort(),12000);
       buf+=dec.decode(value,{stream:true});let i;
       while((i=buf.indexOf('\n'))>=0){
         const line=buf.slice(0,i).trim();buf=buf.slice(i+1);
@@ -345,16 +345,49 @@ async function streamModel(model,contents,onText){
     }
     if(!full.trim()){const e=new Error('Gemini sent an empty reply');e.status=0;throw e}
     return full;
-  }catch(e){if(e.name==='AbortError'){const x=new Error('Gemini took too long. Check the internet connection.');x.status=-1;throw x}throw e}
+  }catch(e){if(e.name==='AbortError'){const x=new Error(model+' did not answer in time');x.status=-1;throw x}throw e}
   finally{clearTimeout(tm)}
 }
+// plain (non-streaming) request: used when streaming is slow or blocked on a network
+async function onceModel(model,contents,onText){
+  const lvl=thinkLevel[model]||'minimal',gc={temperature:.8,maxOutputTokens:800};
+  if(lvl!=='none')gc.thinkingConfig={thinkingLevel:lvl};
+  const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),25000);
+  try{
+    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{
+      method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json','x-goog-api-key':cfg.key},
+      body:JSON.stringify({systemInstruction:{parts:[{text:SYS}]},contents,generationConfig:gc})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){const msg=(j.error&&j.error.message)||'';
+      if(r.status===400&&/think/i.test(msg)&&lvl!=='none'){thinkLevel[model]=lvl==='minimal'?'low':'none';clearTimeout(tm);return onceModel(model,contents,onText)}
+      const e=new Error(friendly(r.status,j));e.status=r.status;throw e}
+    const c=j.candidates&&j.candidates[0];
+    const t=((c&&c.content&&c.content.parts)||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');
+    if(!t.trim()){const e=new Error('Gemini sent an empty reply');e.status=0;throw e}
+    onText&&onText(t);return t;
+  }catch(e){if(e.name==='AbortError'){const x=new Error('Gemini did not answer in 25 seconds. Press Test Gemini, or pick another model.');x.status=-1;throw x}throw e}
+  finally{clearTimeout(tm)}
+}
+let useStream=true;   // switched off for this session if this network holds back streamed replies
 async function geminiTry(contents,onStep,onText){
   const models=[cfg.model,...FALLBACK.filter(m=>m!==cfg.model)];
-  let last;
+  let last,slow=0;const t0=performance.now();
+  if(!useStream){
+    dbg(`asking ${cfg.model} (plain)…`);
+    try{const t=await onceModel(cfg.model,contents,onText);dbg(`answer after ${((performance.now()-t0)/1000).toFixed(1)} s`);return {t,m:cfg.model}}
+    catch(e){if(!retryable(e))throw e;useStream=true;last=e}
+  }
   for(const m of models){
     let got=false;
-    try{const t=await streamModel(m,contents,f=>{got=true;onText&&onText(f)});if(m!==cfg.model){$('model').value=m;saveCfg()}return {t,m}}
-    catch(e){last=e;if(onStep)onStep(m,e);if(got||!retryable(e))break}
+    dbg(`asking ${m}…`);
+    try{const t=await streamModel(m,contents,f=>{if(!got)dbg(`${m}: first words after ${((performance.now()-t0)/1000).toFixed(1)} s`);got=true;onText&&onText(f)});
+      if(m!==cfg.model){$('model').value=m;saveCfg()}return {t,m}}
+    catch(e){last=e;if(onStep)onStep(m,e);if(got||!retryable(e))break;if(e.status===-1&&++slow>=2)break}
+  }
+  // two models were too slow with streaming: try one plain request (some networks hold back streamed replies)
+  if(last&&last.status===-1){
+    dbg(`trying a plain request to ${cfg.model}…`);
+    try{const t=await onceModel(cfg.model,contents,onText);useStream=false;return {t,m:cfg.model}}catch(e){last=e}
   }
   throw last;
 }
