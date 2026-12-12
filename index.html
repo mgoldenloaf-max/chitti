@@ -208,19 +208,20 @@ speechSynthesis.onvoiceschanged=pickVoice;
 // Android Chrome sometimes never fires "end" for speech, which used to leave Chitti stuck
 // in talking mode (deaf to "Hey Chitti"). Every sentence now has a safety timer.
 let ttsPending=0;const ttsWaiters=[];
-let holdUntil=0;
-function ttsDone(){ttsPending=Math.max(0,ttsPending-1);if(!ttsPending){speaking=false;holdUntil=performance.now()+700;ttsWaiters.splice(0).forEach(r=>r());setTimeout(startRecLoop,250)}}
+let holdUntil=0,ttsGate=0,ttsQ=[],ttsFlushT=null;
+function ttsFlush(){ttsFlushT=null;while(ttsQ.length)speechSynthesis.speak(ttsQ.shift());if(speechSynthesis.paused)speechSynthesis.resume()}
+function ttsDone(){ttsPending=Math.max(0,ttsPending-1);if(!ttsPending){speaking=false;holdUntil=performance.now()+700;ttsWaiters.splice(0).forEach(r=>r());setTimeout(startRecLoop,250);setTimeout(resumeEars,300)}}
 function sayChunk(text){
   text=(text||'').trim();if(!text)return;
-  if(!ttsPending){speaking=true;stopRec()}
+  if(!ttsPending){speaking=true;stopRec();if(pauseEars())ttsGate=performance.now()+350}   // free the mic so Android plays through the speaker
   ttsPending++;
   const u=new SpeechSynthesisUtterance(text);u.lang=cfg.lang;if(voice)u.voice=voice;u.pitch=1.35;u.rate=1.05;
   let fin=false,guard=setTimeout(end,5000+text.length*90);
   function end(){if(fin)return;fin=true;clearTimeout(guard);ttsDone()}
   u.onstart=()=>{clearTimeout(guard);guard=setTimeout(end,2500+text.length*110)};
   u.onend=end;u.onerror=end;
-  speechSynthesis.speak(u);
-  if(speechSynthesis.paused)speechSynthesis.resume();
+  ttsQ.push(u);   // queue keeps sentences in order while the mic is closing
+  if(!ttsFlushT){const d=ttsGate-performance.now();if(d>0)ttsFlushT=setTimeout(ttsFlush,d);else ttsFlush()}
 }
 const ttsIdle=()=>ttsPending?new Promise(r=>ttsWaiters.push(r)):Promise.resolve();
 function speak(text){sayChunk(text);return ttsIdle()}
@@ -393,7 +394,7 @@ async function ask(q,audio){
 const ge={on:false,ctx:null,proc:null,stream:null,rec:false,frames:[],pre:[],loudAt:0,startAt:0,floor:.01,rate:48000,level:0};
 async function startGeminiEars(){
   if(ge.on)return;
-  try{ge.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
+  try{ge.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}})}
   catch(e){micBlocked();return}
   ge.ctx=new (window.AudioContext||window.webkitAudioContext)();ge.rate=ge.ctx.sampleRate;
   const src=ge.ctx.createMediaStreamSource(ge.stream);ge.proc=ge.ctx.createScriptProcessor(4096,1,1);
@@ -401,7 +402,11 @@ async function startGeminiEars(){
   ge.proc.onaudioprocess=e=>earBlock(e.inputBuffer.getChannelData(0));
   ge.on=true;status('mic','Gemini listening – say "Hey Chitti"');
 }
-function stopGeminiEars(){if(!ge.on)return;ge.on=false;try{ge.proc.disconnect();ge.stream.getTracks().forEach(t=>t.stop());ge.ctx.close()}catch(e){}}
+function stopGeminiEars(){ge.resume=false;if(!ge.on)return;ge.on=false;try{ge.proc.disconnect();ge.stream.getTracks().forEach(t=>t.stop());ge.ctx.close()}catch(e){}}
+// an open microphone puts Android into "call mode", which silences normal speaker sound,
+// so the mic is closed while Chitti talks and reopened afterwards
+function pauseEars(){if(!ge.on)return false;stopGeminiEars();ge.resume=true;return true}
+function resumeEars(){if(ge.resume&&!speaking&&cfg.ears==='gemini'){ge.resume=false;startGeminiEars()}}
 function earBlock(d){
   const blk=new Float32Array(d);let s2=0;for(let i=0;i<blk.length;i++)s2+=blk[i]*blk[i];
   const rms=Math.sqrt(s2/blk.length),now=performance.now(),loud=rms>Math.max(.02,ge.floor*3.5);
